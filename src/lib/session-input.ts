@@ -91,8 +91,9 @@ export function parseSessionInput(raw: string): SessionInput {
       const pendingMfa: PendingMfa | null = typeof pendingSource.serverState === 'string' && typeof pendingSource.serverScreenUpdate === 'string' && typeof pendingSource.sentAt === 'number'
         ? { serverState: pendingSource.serverState, serverScreenUpdate: pendingSource.serverScreenUpdate, sentAt: pendingSource.sentAt }
         : null;
-      if (cookies || token || gmailAppPassword || outlook.appPassword || outlook.accessToken || outlook.apiKey) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, outlook, pendingMfa };
-      if (trimmed.startsWith('{')) throw new Error(`JSON sesi tidak punya field yang dikenal (ditemukan: ${Object.keys(parsed).slice(0, 8).join(', ') || 'kosong'})`);
+      const hasKnownField = ['cookies', 'cookie', 'token', 'access_token', 'refresh_token', 'gmailAppPassword', 'outlook', 'outlookApiKey'].some((field) => field in parsed);
+      if (hasKnownField) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, outlook, pendingMfa };
+      if (trimmed.startsWith('{')) throw new Error(`JSON sesi tidak punya field yang dikenal (ditemukan: ${Object.keys(parsed).slice(0, 8).join(', ') || 'kosong'}). Field yang didukung: cookies, token/access_token, refresh_token, gmailAppPassword, gmailEmail, outlook, outlookApiKey.`);
     } else if (parseFailed && trimmed.startsWith('{')) {
       throw new Error('JSON sesi tidak valid (mungkin terpotong). Salin ulang seluruh nilai dari browser.');
     }
