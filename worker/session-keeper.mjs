@@ -167,7 +167,7 @@ const handleNetflix = async (page, credentials, session) => {
   if (page.url().includes('/login')) {
     if (!credentials.email || !credentials.password) {
       log('Netflix: sesi habis dan tidak ada kredensial login');
-      return;
+      return 'login-required';
     }
     log('Netflix: login ulang');
     await page.locator('input[name="userLoginId"]').fill(credentials.email);
@@ -189,8 +189,13 @@ const handleNetflix = async (page, credentials, session) => {
     } else {
       log('Netflix: kode OTP tidak tersedia/tidak terisi');
     }
+    if (page.url().includes('/mfa')) return 'mfa-pending';
   }
-  if (page.url().includes('/manageaccountaccess')) log('Netflix: sesi valid');
+  if (page.url().includes('/manageaccountaccess')) {
+    log('Netflix: sesi valid');
+    return 'valid';
+  }
+  return 'unknown';
 };
 
 const handleDisney = async (page, credentials, session) => {
@@ -199,7 +204,7 @@ const handleDisney = async (page, credentials, session) => {
   if (loginVisible) {
     if (!credentials.email || !credentials.password) {
       log('Disney: sesi habis dan tidak ada kredensial login');
-      return;
+      return 'login-required';
     }
     log('Disney: login ulang');
     await page.locator('input[type="email"], input[name="email"]').first().fill(credentials.email);
@@ -219,8 +224,11 @@ const handleDisney = async (page, credentials, session) => {
     } else {
       log('Disney: kode OTP tidak tersedia/tidak terisi');
     }
+    if (await otpInput.isVisible().catch(() => false)) return 'mfa-pending';
   }
   await page.goto('https://www.disneyplus.com/account', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+  if (page.url().includes('/login') || page.url().includes('/identity')) return 'login-required';
+  return 'valid';
 };
 
 const runOnce = async (browser) => {
@@ -244,12 +252,18 @@ const runOnce = async (browser) => {
       }
       const page = await context.newPage();
       try {
-        if (account.service === 'Netflix') await handleNetflix(page, credentials, session);
-        else if (account.service === 'Disney+') await handleDisney(page, credentials, session);
-        else continue;
-        await syncCookies(context, session, account.service);
-        await saveSession(account, session, account.id);
-        fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
+        const status = account.service === 'Netflix'
+          ? await handleNetflix(page, credentials, session)
+          : account.service === 'Disney+'
+            ? await handleDisney(page, credentials, session)
+            : 'skipped';
+        if (status === 'valid') {
+          await syncCookies(context, session, account.service);
+          await saveSession(account, session, account.id);
+          fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
+        } else {
+          log('sesi tidak disimpan (' + status + ')', account.service, account.id.slice(0, 8));
+        }
       } finally {
         await context.close();
       }
