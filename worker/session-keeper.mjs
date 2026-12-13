@@ -142,12 +142,16 @@ const extractCode = (content, digits) => {
 };
 
 const detectOtpLength = async (page) => {
-  const inputs = page.locator('input[inputmode="numeric"], input[maxlength="1"], input[type="tel"]');
-  const count = await inputs.count();
-  if (count >= 4 && count <= 8) return count;
-  const single = page.locator('input[name*="otp" i], input[autocomplete="one-time-code"]').first();
-  const maxLength = Number(await single.getAttribute('maxlength').catch(() => null));
-  if (maxLength >= 4 && maxLength <= 8) return maxLength;
+  const singleDigit = await page.locator('input[maxlength="1"]').count();
+  if (singleDigit >= 4 && singleDigit <= 8) return singleDigit;
+  const inputs = page.locator('input');
+  const total = await inputs.count();
+  for (let index = 0; index < total; index++) {
+    const input = inputs.nth(index);
+    if (!(await input.isVisible().catch(() => false))) continue;
+    const maxLength = Number(await input.getAttribute('maxlength').catch(() => null));
+    if (maxLength >= 4 && maxLength <= 8) return maxLength;
+  }
   return 0;
 };
 
@@ -235,6 +239,7 @@ const handleNetflix = async (page, credentials, session) => {
     if (expectedDigits) log('Netflix: form OTP meminta', expectedDigits, 'digit');
     const preferredLengths = expectedDigits ? [expectedDigits, expectedDigits === 6 ? 4 : 6] : [4, 6];
     let verified = false;
+    let waitingLogged = false;
     while (!verified && tried.size < 3 && Date.now() - startedAt < 180000 && page.url().includes('/mfa')) {
       const messages = (await fetchInboxMessages(session.outlookApiKey, parseOutlook(session.outlook))) || [];
       const candidates = [];
@@ -242,13 +247,15 @@ const handleNetflix = async (page, credentials, session) => {
         const subject = message.subject || '';
         const content = [subject, message.body || message.preview || ''].filter(Boolean).join('\n');
         const date = message.date ? Date.parse(message.date) : NaN;
-        if (Number.isFinite(date) && date < startedAt - 120000) continue;
+        // Hanya email yang masuk setelah tombol "kirim kode" diklik; kode lama sudah basi.
+        if (Number.isFinite(date) && date < startedAt) continue;
         for (const digits of preferredLengths) {
           const code = extractCode(content, digits);
           if (code && !tried.has(code) && !candidates.some((candidate) => candidate.code === code)) candidates.push({ code, digits });
         }
       }
       if (!candidates.length) {
+        if (!waitingLogged) { log('Netflix: menunggu email OTP baru…'); waitingLogged = true; }
         await sleep(8000);
         continue;
       }
