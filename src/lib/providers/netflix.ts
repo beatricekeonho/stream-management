@@ -160,31 +160,46 @@ export class NetflixCookieService {
       return { verified: false, message: 'MFA kedaluwarsa. Klik Selesaikan MFA untuk memulai lagi.' };
     }
     try {
-      const code = await this.latestOutlookCode(this.pendingMfa.sentAt - 15000);
-      if (!code) return { verified: false, message: 'Kode OTP belum masuk ke Outlook.' };
-      await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState: this.pendingMfa.serverState, serverScreenUpdate: this.pendingMfa.serverScreenUpdate, inputFields: [{ name: 'challengeOtp', value: { stringValue: code } }] });
-      const again = await this.getMfaPage();
-      this.pendingMfa = null;
-      this.persistUpdatedSession();
-      return again ? { verified: false, message: 'Verifikasi ditolak Netflix. Ulangi MFA.' } : { verified: true, message: 'MFA berhasil diverifikasi.' };
+      const codes = await this.latestOutlookCodes(this.pendingMfa.sentAt - 15000);
+      if (!codes.length) return { verified: false, message: 'Kode OTP belum masuk ke Outlook.' };
+      for (const code of codes) {
+        try {
+          await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState: this.pendingMfa.serverState, serverScreenUpdate: this.pendingMfa.serverScreenUpdate, inputFields: [{ name: 'challengeOtp', value: { stringValue: code } }] });
+        } catch {
+          continue;
+        }
+        const again = await this.getMfaPage();
+        if (!again) {
+          this.pendingMfa = null;
+          this.persistUpdatedSession();
+          return { verified: true, message: 'MFA berhasil diverifikasi.' };
+        }
+      }
+      return { verified: false, message: 'Kode yang tersedia tidak diterima Netflix. Ulangi MFA saat email baru masuk.' };
     } catch (error) {
       return { verified: false, message: error instanceof Error ? error.message : 'MFA gagal' };
     }
   }
 
-  private async latestOutlookCode(after: number): Promise<string | null> {
+  private async latestOutlookCodes(after: number): Promise<string[]> {
     const { email, appPassword, refreshToken, clientId, apiKey } = this.outlook;
-    if (!apiKey) return null;
+    if (!apiKey) return [];
     const inbox = await fetchOutlookInbox({ apiKey, credentials: [email, appPassword, refreshToken, clientId].join('|') });
+    const codes: string[] = [];
     for (const message of inbox.messages) {
       if (!(message.fromEmail || '').toLowerCase().includes('netflix')) continue;
       const received = message.date ? Date.parse(message.date) : 0;
       if (received && received < after) continue;
       const content = [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n');
       const code = extractOtp(content, 6);
-      if (code) return code;
+      if (code && !codes.includes(code)) codes.push(code);
+      if (codes.length >= 4) break;
     }
-    return null;
+    return codes;
+  }
+
+  private async latestOutlookCode(after: number): Promise<string | null> {
+    return (await this.latestOutlookCodes(after))[0] ?? null;
   }
 
   private async waitForOutlookCode(after: number, timeoutMs: number): Promise<string | null> {
