@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+// Worker penjaga sesi Disney+/Netflix.
+// Login ulang otomatis (bila sesi mati), menyelesaikan MFA dari Outlook Reader,
+// lalu menyimpan cookies/token segar ke Supabase dalam bentuk terenkripsi.
+//
+// Jalankan: node worker/session-keeper.mjs
+// Butuh env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, COOKIE_ENCRYPTION_KEY
+// Opsional: OUTLOOK_READER_BASE_URL, POLL_INTERVAL_MS, SESSION_DIR, CHROME_CHANNEL, HEADLESS
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { chromium } from 'playwright-core';
+
+const env = process.env;
+const {
+  SUPABASE_URL,
+  SUPABASE_SERVICE_ROLE_KEY,
+  COOKIE_ENCRYPTION_KEY,
+  OUTLOOK_READER_BASE_URL = 'https://outlookreader.my.id',
+  POLL_INTERVAL_MS = String(15 * 60 * 1000),
+  SESSION_DIR = '.worker-sessions',
+  CHROME_CHANNEL = 'chrome',
+  HEADLESS = 'true',
+} = env;
+
+for (const [name, value] of Object.entries({ SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, COOKIE_ENCRYPTION_KEY })) {
+  if (!value) throw new Error(`Env ${name} belum diisi`);
+}
+
+const key = Buffer.from(COOKIE_ENCRYPTION_KEY, 'base64');
+const dbHeaders = { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const log = (...args) => console.log(new Date().toISOString(), ...args);
+
+const decrypt = (payload) => {
+  const [version, iv, tag, data] = payload.split('.');
+  if (version !== 'v2') throw new Error('Format sesi tidak didukung');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'));
+  decipher.setAuthTag(Buffer.from(tag, 'base64url'));
+  return Buffer.concat([decipher.update(Buffer.from(data, 'base64url')), decipher.final()]).toString('utf8');
+};
+
+const encrypt = (plain) => {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return `v2.${iv.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}.${encrypted.toString('base64url')}`;
+};
+
+const parseCredentials = (value) => {
+  if (value && typeof value === 'object') return value;
+  const parts = String(value || '').split('|').map((part) => part.trim()).filter(Boolean);
+  return { email: parts.find((part) => part.includes('@')) || '', password: parts.find((part) => !part.includes('@')) || '' };
+};
+
+const readOtp = async (apiKey, outlook) => {
+  if (!apiKey) return null;
+  const credentials = [outlook.email || '', outlook.appPassword || '', outlook.refreshToken || '', outlook.clientId || ''].join('|');
+  const response = await fetch(`${OUTLOOK_READER_BASE_URL}/api/v1/otp`, {
+    method: 'POST',
+    headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credentials, top: 10 }),
+  });
+  if (!response.ok) return null;
+  const json = await response.json().catch(() => null);
+  return json?.code ?? null;
+};
+
+const fillOtp = async (page, code) => {
+  const inputs = page.locator('input[inputmode="numeric"], input[maxlength="1"], input[type="tel"]');
+  const count = await inputs.count();
+  if (count >= 4 && count <= 8) {
+    for (let index = 0; index < Math.min(count, code.length); index++) await inputs.nth(index).fill(code[index]);
+    return true;
+  }
+  const single = page.locator('input[name*="otp" i], input[autocomplete="one-time-code"]').first();
+  if (await single.isVisible().catch(() => false)) {
+    await single.fill(code);
+    return true;
+  }
+  return false;
+};
+
+const saveSession = async (account, session, id) => {
+  const encrypted = encrypt(JSON.stringify(session));
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/accounts?id=eq.${id}`, {
+    method: 'PATCH',
+    headers: { ...dbHeaders, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+    body: JSON.stringify({ encrypted_cookies: encrypted, updated_at: new Date().toISOString() }),
+  });
+  if (!response.ok) log('gagal menyimpan sesi', id, response.status);
+  else log('sesi tersimpan', account.service, id.slice(0, 8));
+};
+
+const syncCookies = async (context, session, service) => {
+  const cookies = await context.cookies();
+  session.cookies = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
+  if (service === 'Disney+') {
+    const token = await context.pages()[0]?.evaluate(() => {
+      try {
+        return localStorage.getItem('DTCI-DISNEYPLUS.WEB-PROD.token');
+      } catch {
+        return null;
+      }
+    }).catch(() => null);
+    if (token) {
+      try {
+        const parsed = JSON.parse(token);
+        session.access_token = parsed.access_token;
+        session.refresh_token = parsed.refresh_token;
+      } catch {}
+    }
+  }
+  session.updatedAt = Date.now();
+};
+
+const handleNetflix = async (page, credentials, session) => {
+  await page.goto('https://www.netflix.com/manageaccountaccess', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  if (page.url().includes('/login')) {
+    log('Netflix: login ulang');
+    await page.locator('input[name="userLoginId"]').fill(credentials.email);
+    await page.locator('input[name="password"]').fill(credentials.password);
+    await page.locator('button[type="submit"], button:has-text("Masuk")').first().click();
+    await page.waitForTimeout(4000);
+  }
+  if (page.url().includes('/mfa')) {
+    log('Netflix: MFA diperlukan');
+    const sendEmail = page.getByRole('button', { name: /kirim kode melalui email|send code via email/i }).first();
+    if (await sendEmail.isVisible().catch(() => false)) {
+      await sendEmail.click();
+      await page.waitForTimeout(2000);
+    }
+    const code = await readOtp(session.outlookApiKey, session.outlook || {});
+    if (code && (await fillOtp(page, code))) {
+      await page.getByRole('button', { name: /kirim|verify|submit/i }).first().click().catch(() => {});
+      await page.waitForTimeout(3000);
+    } else {
+      log('Netflix: kode OTP tidak tersedia/tidak terisi');
+    }
+  }
+  if (page.url().includes('/manageaccountaccess')) log('Netflix: sesi valid');
+};
+
+const handleDisney = async (page, credentials, session) => {
+  await page.goto('https://www.disneyplus.com', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const loginVisible = await page.locator('input[type="email"], input[name="email"]').first().isVisible().catch(() => false);
+  if (loginVisible) {
+    log('Disney: login ulang');
+    await page.locator('input[type="email"], input[name="email"]').first().fill(credentials.email);
+    await page.getByRole('button', { name: /continue|lanjutkan/i }).first().click().catch(() => {});
+    await page.waitForTimeout(2000);
+    await page.locator('input[type="password"]').first().fill(credentials.password);
+    await page.getByRole('button', { name: /log in|masuk|sign in/i }).first().click().catch(() => {});
+    await page.waitForTimeout(4000);
+  }
+  const otpInput = page.locator('input[inputmode="numeric"], input[autocomplete="one-time-code"]').first();
+  if (await otpInput.isVisible().catch(() => false)) {
+    log('Disney: OTP diperlukan');
+    const code = await readOtp(session.outlookApiKey, session.outlook || {});
+    if (code && (await fillOtp(page, code))) {
+      await page.getByRole('button', { name: /continue|lanjutkan|verify|kirim/i }).first().click().catch(() => {});
+      await page.waitForTimeout(3000);
+    } else {
+      log('Disney: kode OTP tidak tersedia/tidak terisi');
+    }
+  }
+  await page.goto('https://www.disneyplus.com/account', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+};
+
+const runOnce = async (browser) => {
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=id,service,encrypted_cookies,updated_at&order=updated_at.asc`, { headers: dbHeaders });
+  const accounts = await response.json();
+  for (const account of accounts) {
+    try {
+      const session = JSON.parse(decrypt(account.encrypted_cookies));
+      const credentials = parseCredentials(session.credentials);
+      if (!credentials.email || !credentials.password) {
+        log('lewati (tanpa kredensial login)', account.service, account.id.slice(0, 8));
+        continue;
+      }
+      const statePath = path.join(SESSION_DIR, `${account.id}.json`);
+      fs.mkdirSync(SESSION_DIR, { recursive: true });
+      const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : undefined;
+      const context = await browser.newContext({ storageState: state, locale: 'id-ID', timezoneId: 'Asia/Jakarta', viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      try {
+        if (account.service === 'Netflix') await handleNetflix(page, credentials, session);
+        else if (account.service === 'Disney+') await handleDisney(page, credentials, session);
+        else continue;
+        await syncCookies(context, session, account.service);
+        await saveSession(account, session, account.id);
+        fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
+      } finally {
+        await context.close();
+      }
+    } catch (error) {
+      log('error akun', account.id.slice(0, 8), String(error).slice(0, 160));
+    }
+  }
+};
+
+const main = async () => {
+  const browser = await chromium.launch({ channel: CHROME_CHANNEL, headless: HEADLESS !== 'false' });
+  try {
+    do {
+      await runOnce(browser);
+      await sleep(Number(POLL_INTERVAL_MS));
+    } while (true);
+  } finally {
+    await browser.close();
+  }
+};
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
