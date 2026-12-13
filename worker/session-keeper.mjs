@@ -141,6 +141,16 @@ const extractCode = (content, digits) => {
   return null;
 };
 
+const detectOtpLength = async (page) => {
+  const inputs = page.locator('input[inputmode="numeric"], input[maxlength="1"], input[type="tel"]');
+  const count = await inputs.count();
+  if (count >= 4 && count <= 8) return count;
+  const single = page.locator('input[name*="otp" i], input[autocomplete="one-time-code"]').first();
+  const maxLength = Number(await single.getAttribute('maxlength').catch(() => null));
+  if (maxLength >= 4 && maxLength <= 8) return maxLength;
+  return 0;
+};
+
 const submitOtp = async (page) => {
   const submit = page.locator('form button[type="submit"]').first();
   if (await submit.isVisible().catch(() => false)) {
@@ -221,6 +231,9 @@ const handleNetflix = async (page, credentials, session) => {
     }
     const startedAt = Date.now();
     const tried = new Set();
+    const expectedDigits = await detectOtpLength(page);
+    if (expectedDigits) log('Netflix: form OTP meminta', expectedDigits, 'digit');
+    const preferredLengths = expectedDigits ? [expectedDigits, expectedDigits === 6 ? 4 : 6] : [4, 6];
     let verified = false;
     while (!verified && tried.size < 3 && Date.now() - startedAt < 180000 && page.url().includes('/mfa')) {
       const messages = (await fetchInboxMessages(session.outlookApiKey, parseOutlook(session.outlook))) || [];
@@ -230,11 +243,9 @@ const handleNetflix = async (page, credentials, session) => {
         const content = [subject, message.body || message.preview || ''].filter(Boolean).join('\n');
         const date = message.date ? Date.parse(message.date) : NaN;
         if (Number.isFinite(date) && date < startedAt - 120000) continue;
-        const signInCode = extractCode(content, 4);
-        if (signInCode && !tried.has(signInCode)) candidates.push({ code: signInCode, digits: 4 });
-        if (!/verification|verifikasi/i.test(subject)) {
-          const householdCode = extractCode(content, 6);
-          if (householdCode && !tried.has(householdCode)) candidates.push({ code: householdCode, digits: 6 });
+        for (const digits of preferredLengths) {
+          const code = extractCode(content, digits);
+          if (code && !tried.has(code) && !candidates.some((candidate) => candidate.code === code)) candidates.push({ code, digits });
         }
       }
       if (!candidates.length) {
