@@ -114,6 +114,43 @@ const readOtp = async (apiKey, outlook) => {
   return json?.code ?? null;
 };
 
+const fetchInboxMessages = async (apiKey, outlook) => {
+  if (!apiKey) return null;
+  const credentials = [outlook.email || '', outlook.appPassword || '', outlook.refreshToken || '', outlook.clientId || ''].join('|');
+  const response = await fetch(`${OUTLOOK_READER_BASE_URL}/api/v1/otp`, {
+    method: 'POST',
+    headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credentials, top: 20 }),
+  });
+  if (!response.ok) return null;
+  const json = await response.json().catch(() => null);
+  return Array.isArray(json?.messages) ? json.messages : null;
+};
+
+const extractCode = (content, digits) => {
+  const length = Math.max(4, Math.min(8, digits));
+  const patterns = [
+    new RegExp(`(?:one[- ]time passcode|passcode|one[- ]time code|sign[- ]in code|kode sandi|sandi sekali pakai|kode masuk|kode verifikasi|verification code|kode)[\\s\\S]{0,200}?(\\d{${length}})(?!\\d)`, 'i'),
+  ];
+  if (length === 4) patterns.push(/\b(?!19\d\d\b|20\d\d\b)(\d{4})\b/);
+  else patterns.push(new RegExp(`\\b(\\d{${length}})\\b`));
+  for (const pattern of patterns) {
+    const match = content.match(pattern);
+    if (match) return match[1];
+  }
+  return null;
+};
+
+const submitOtp = async (page) => {
+  const submit = page.locator('form button[type="submit"]').first();
+  if (await submit.isVisible().catch(() => false)) {
+    await submit.click().catch(() => {});
+  } else {
+    await page.keyboard.press('Enter').catch(() => {});
+  }
+  await page.waitForTimeout(6000);
+};
+
 const fillOtp = async (page, code) => {
   const inputs = page.locator('input[inputmode="numeric"], input[maxlength="1"], input[type="tel"]');
   const count = await inputs.count();
@@ -182,14 +219,42 @@ const handleNetflix = async (page, credentials, session) => {
       await sendEmail.click();
       await page.waitForTimeout(2000);
     }
-    const code = await readOtp(session.outlookApiKey, parseOutlook(session.outlook));
-    if (code && (await fillOtp(page, code))) {
-      await page.getByRole('button', { name: /kirim|verify|submit/i }).first().click().catch(() => {});
-      await page.waitForTimeout(3000);
-    } else {
-      log('Netflix: kode OTP tidak tersedia/tidak terisi');
+    const startedAt = Date.now();
+    const tried = new Set();
+    let verified = false;
+    while (!verified && tried.size < 3 && Date.now() - startedAt < 180000 && page.url().includes('/mfa')) {
+      const messages = (await fetchInboxMessages(session.outlookApiKey, parseOutlook(session.outlook))) || [];
+      const candidates = [];
+      for (const message of messages) {
+        const subject = message.subject || '';
+        const content = [subject, message.body || message.preview || ''].filter(Boolean).join('\n');
+        const date = message.date ? Date.parse(message.date) : NaN;
+        if (Number.isFinite(date) && date < startedAt - 120000) continue;
+        const signInCode = extractCode(content, 4);
+        if (signInCode && !tried.has(signInCode)) candidates.push({ code: signInCode, digits: 4 });
+        if (!/verification|verifikasi/i.test(subject)) {
+          const householdCode = extractCode(content, 6);
+          if (householdCode && !tried.has(householdCode)) candidates.push({ code: householdCode, digits: 6 });
+        }
+      }
+      if (!candidates.length) {
+        await sleep(8000);
+        continue;
+      }
+      for (const candidate of candidates.slice(0, 2)) {
+        tried.add(candidate.code);
+        log('Netflix: mencoba kode OTP', candidate.digits + ' digit');
+        if (await fillOtp(page, candidate.code)) {
+          await submitOtp(page);
+          if (!page.url().includes('/mfa')) { verified = true; break; }
+        }
+      }
     }
-    if (page.url().includes('/mfa')) return 'mfa-pending';
+    if (!verified) {
+      const errorText = await page.locator('[role="alert"], [class*="error"]').first().innerText().catch(() => '');
+      log('Netflix: masih MFA' + (errorText ? ' | pesan: ' + errorText.replace(/\s+/g, ' ').slice(0, 120) : ''));
+      return 'mfa-pending';
+    }
   }
   if (page.url().includes('/manageaccountaccess')) {
     log('Netflix: sesi valid');
