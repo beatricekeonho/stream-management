@@ -68,6 +68,39 @@ const parseCredentials = (value) => {
   return { email: parts.find((part) => part.includes('@')) || '', password: parts.find((part) => !part.includes('@')) || '' };
 };
 
+// Sama seperti panel: string pipa urutan bebas email|password|refresh_token|client_id.
+const parseOutlook = (value) => {
+  if (value && typeof value === 'object') return value;
+  const result = { email: '', appPassword: '', refreshToken: '', clientId: '', apiKey: '' };
+  const parts = String(value || '').split('|').map((part) => part.trim()).filter(Boolean);
+  const rest = [];
+  for (const part of parts) {
+    if (!result.email && part.includes('@')) { result.email = part; continue; }
+    if (!result.clientId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part)) { result.clientId = part; continue; }
+    rest.push(part);
+  }
+  rest.sort((a, b) => b.length - a.length);
+  if (rest.length === 1) {
+    if (result.clientId) result.refreshToken = rest[0];
+    else result.appPassword = rest[0].replace(/\s+/g, '');
+  } else if (rest.length >= 2) {
+    result.refreshToken = rest[0];
+    result.appPassword = rest[1].replace(/\s+/g, '');
+  }
+  return result;
+};
+
+const cookieEntries = (header, domain) => String(header || '')
+  .split(';')
+  .map((part) => part.trim())
+  .filter(Boolean)
+  .map((part) => {
+    const index = part.indexOf('=');
+    if (index <= 0) return null;
+    return { name: part.slice(0, index).trim(), value: part.slice(index + 1).trim(), domain, path: '/' };
+  })
+  .filter(Boolean);
+
 const readOtp = async (apiKey, outlook) => {
   if (!apiKey) return null;
   const credentials = [outlook.email || '', outlook.appPassword || '', outlook.refreshToken || '', outlook.clientId || ''].join('|');
@@ -132,6 +165,10 @@ const syncCookies = async (context, session, service) => {
 const handleNetflix = async (page, credentials, session) => {
   await page.goto('https://www.netflix.com/manageaccountaccess', { waitUntil: 'domcontentloaded', timeout: 60000 });
   if (page.url().includes('/login')) {
+    if (!credentials.email || !credentials.password) {
+      log('Netflix: sesi habis dan tidak ada kredensial login');
+      return;
+    }
     log('Netflix: login ulang');
     await page.locator('input[name="userLoginId"]').fill(credentials.email);
     await page.locator('input[name="password"]').fill(credentials.password);
@@ -145,7 +182,7 @@ const handleNetflix = async (page, credentials, session) => {
       await sendEmail.click();
       await page.waitForTimeout(2000);
     }
-    const code = await readOtp(session.outlookApiKey, session.outlook || {});
+    const code = await readOtp(session.outlookApiKey, parseOutlook(session.outlook));
     if (code && (await fillOtp(page, code))) {
       await page.getByRole('button', { name: /kirim|verify|submit/i }).first().click().catch(() => {});
       await page.waitForTimeout(3000);
@@ -160,6 +197,10 @@ const handleDisney = async (page, credentials, session) => {
   await page.goto('https://www.disneyplus.com', { waitUntil: 'domcontentloaded', timeout: 60000 });
   const loginVisible = await page.locator('input[type="email"], input[name="email"]').first().isVisible().catch(() => false);
   if (loginVisible) {
+    if (!credentials.email || !credentials.password) {
+      log('Disney: sesi habis dan tidak ada kredensial login');
+      return;
+    }
     log('Disney: login ulang');
     await page.locator('input[type="email"], input[name="email"]').first().fill(credentials.email);
     await page.getByRole('button', { name: /continue|lanjutkan/i }).first().click().catch(() => {});
@@ -171,7 +212,7 @@ const handleDisney = async (page, credentials, session) => {
   const otpInput = page.locator('input[inputmode="numeric"], input[autocomplete="one-time-code"]').first();
   if (await otpInput.isVisible().catch(() => false)) {
     log('Disney: OTP diperlukan');
-    const code = await readOtp(session.outlookApiKey, session.outlook || {});
+    const code = await readOtp(session.outlookApiKey, parseOutlook(session.outlook));
     if (code && (await fillOtp(page, code))) {
       await page.getByRole('button', { name: /continue|lanjutkan|verify|kirim/i }).first().click().catch(() => {});
       await page.waitForTimeout(3000);
@@ -189,14 +230,18 @@ const runOnce = async (browser) => {
     try {
       const session = parseSessionPayload(decrypt(account.encrypted_cookies));
       const credentials = parseCredentials(session.credentials);
-      if (!credentials.email || !credentials.password) {
-        log('lewati (tanpa kredensial login)', account.service, account.id.slice(0, 8));
+      if ((!credentials.email || !credentials.password) && !session.cookies) {
+        log('lewati (tanpa kredensial login & cookies)', account.service, account.id.slice(0, 8));
         continue;
       }
       const statePath = path.join(SESSION_DIR, `${account.id}.json`);
       fs.mkdirSync(SESSION_DIR, { recursive: true });
       const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : undefined;
       const context = await browser.newContext({ storageState: state, locale: 'id-ID', timezoneId: 'Asia/Jakarta', viewport: { width: 1280, height: 800 } });
+      if (session.cookies) {
+        const domain = account.service === 'Netflix' ? '.netflix.com' : '.disneyplus.com';
+        await context.addCookies(cookieEntries(session.cookies, domain)).catch(() => {});
+      }
       const page = await context.newPage();
       try {
         if (account.service === 'Netflix') await handleNetflix(page, credentials, session);
