@@ -76,10 +76,7 @@ export class NetflixCookieService {
     return headers;
   }
 
-  private mfaPromise: Promise<void> | null = null;
-  private lastMfaAt = 0;
-
-  private async fetchPage(path: string, allowMfa = true): Promise<string> {
+  private async fetchPage(path: string): Promise<string> {
     const response = await fetch(`${WEB_BASE}${path}`, {
       headers: { ...this.getHeaders(), Accept: 'text/html,application/xhtml+xml' },
       redirect: 'follow',
@@ -89,11 +86,7 @@ export class NetflixCookieService {
     if (response.status === 401 || response.status === 403) throw new Error('Sesi Netflix ditolak. Tempel ulang cookies dari browser.');
     if (!response.ok) throw new Error(`Netflix error (HTTP ${response.status})`);
     const html = await response.text();
-    if (response.url.includes('/mfa')) {
-      if (!allowMfa) throw new Error('MFA Netflix masih diperlukan setelah verifikasi');
-      await this.handleMfa(html);
-      return this.fetchPage(path, false);
-    }
+    if (response.url.includes('/mfa')) throw new Error('MFA Netflix diperlukan. Klik "Selesaikan MFA" di panel atau verifikasi di browser lalu tempel cookies baru.');
     if (!extractReactContext(html)) throw new Error('Data akun Netflix tidak ditemukan. Cookies mungkin tidak valid atau sudah kedaluwarsa.');
     return html;
   }
@@ -111,14 +104,6 @@ export class NetflixCookieService {
       if (value === '') jar.delete(name); else jar.set(name, value);
     }
     this.cookieHeader = [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
-  }
-
-  private async handleMfa(html: string): Promise<void> {
-    if (this.mfaPromise) { await this.mfaPromise; return; }
-    if (this.lastMfaAt && Date.now() - this.lastMfaAt < 120000) return;
-    this.mfaPromise = this.completeMfa(html).finally(() => { this.mfaPromise = null; this.lastMfaAt = Date.now(); });
-    await this.mfaPromise;
-    this.persistUpdatedSession();
   }
 
   private async mfaScreen(variables: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -272,13 +257,7 @@ export class NetflixCookieService {
     });
     let response = await send();
     this.mergeSetCookies(response);
-    if (response.url.includes('/mfa')) {
-      const mfaPage = await fetch(`${WEB_BASE}/mfa`, { headers: { ...this.getHeaders(), Accept: 'text/html' }, cache: 'no-store' });
-      this.mergeSetCookies(mfaPage);
-      await this.handleMfa(await mfaPage.text());
-      response = await send();
-      this.mergeSetCookies(response);
-    }
+    if (response.url.includes('/mfa')) throw new Error('MFA Netflix diperlukan. Klik "Selesaikan MFA" di panel atau verifikasi di browser lalu tempel cookies baru.');
     if (!response.ok) throw new Error(`Netflix error (HTTP ${response.status})`);
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.includes('json')) throw new Error('Netflix mengembalikan respons tak terduga untuk aksi ini');
