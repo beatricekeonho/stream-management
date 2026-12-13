@@ -3,7 +3,7 @@ import { normalizeCookieHeader } from '../crypto';
 import { parseSessionInput, OutlookSessionInput } from '../session-input';
 import { extractOtp } from '../imap-otp';
 import { fetchOutlookInbox } from '../outlook-reader';
-import { extractReactContext, findStringByKey, parseNetflixAccount, parseNetflixMembership, readEscapedString } from './netflix-parser';
+import { extractReactContext, findScreenStates, parseNetflixAccount, parseNetflixMembership, readEscapedString } from './netflix-parser';
 import { fetchNetflixOtp } from '../outlook-otp';
 
 export interface ProviderSyncResult {
@@ -139,8 +139,9 @@ export class NetflixCookieService {
     if (!serverState || !serverScreenUpdate) throw new Error('Halaman MFA Netflix tidak dikenali');
     const sendAt = Date.now();
     const sent = await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState, serverScreenUpdate, inputFields: [] });
-    const nextState = findStringByKey(sent, 'serverState')[0] ?? serverState;
-    const nextScreen = findStringByKey(sent, 'serverScreenUpdate')[0] ?? serverScreenUpdate;
+    const sentStates = findScreenStates(sent);
+    const nextState = sentStates?.serverState ?? serverState;
+    const nextScreen = sentStates?.serverScreenUpdate ?? serverScreenUpdate;
     const code = await this.waitForOutlookCode(sendAt - 5000, 60000);
     if (!code) throw new Error('Kode MFA Netflix tidak ditemukan di Outlook');
     await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState: nextState, serverScreenUpdate: nextScreen, inputFields: [{ name: 'challengeOtp', value: { stringValue: code } }] });

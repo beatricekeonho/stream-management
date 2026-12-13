@@ -155,6 +155,25 @@ const parseLocalizedDate = (value: string): number => {
 
 export const readEscapedString = (source: string, marker: string): string | null => readValue(source, marker);
 export const findStringByKey = (node: unknown, name: string): string[] => findStrings(node, name);
+/** Mencari pasangan serverState + serverScreenUpdate dalam satu objek. */
+export const findScreenStates = (node: unknown): { serverState: string; serverScreenUpdate: string } | null => {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findScreenStates(item);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (node && typeof node === 'object') {
+    const record = node as Record<string, unknown>;
+    if (typeof record.serverState === 'string' && typeof record.serverScreenUpdate === 'string') return { serverState: record.serverState, serverScreenUpdate: record.serverScreenUpdate };
+    for (const value of Object.values(record)) {
+      const found = findScreenStates(value);
+      if (found) return found;
+    }
+  }
+  return null;
+};
 
 const readValue = (source: string, marker: string): string | null => {
   const start = source.indexOf(marker);
