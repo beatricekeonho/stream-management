@@ -1,0 +1,152 @@
+{
+  "data": {
+    "content": {
+      "sections": [
+        {
+          "type": "accountSection",
+          "key": "subscription-info",
+          "title": {
+            "type": "text",
+            "copy": { "type": "cypher", "dictionary": "unified-commerce", "text": "subscription_details_subscription_header", "variables": {} }
+          },
+          "items": [
+            {
+              "type": "accountItem",
+              "key": "partner_base_subscription_details",
+              "headlineImage": {
+                "type": "image",
+                "altText": { "type": "copyText", "text": "uo_logo_package_non_us_disney_premium", "variables": {} },
+                "pathData": { "type": "ripcutCypher", "key": "uo_logo_package_non_us_disney_premium", "dictionary": "unified-offers", "style": "rectangle" }
+              },
+              "lineItems": [
+                {
+                  "type": "lineItem",
+                  "key": "base_plan_line_item",
+                  "name": {
+                    "type": "text",
+                    "style": "body-medium",
+                    "copy": {
+                      "type": "cypher",
+                      "dictionary": "unified-offers",
+                      "text": "uo_plan_cadence",
+                      "variables": {
+                        "OFFER_NAME": { "type": "cypher", "text": "uo_namelong_package_non_us_disney_premium", "dictionary": "unified-offers" },
+                        "OFFER_CADENCE": { "type": "cypher", "text": "offer_cadence_annual", "dictionary": "unified-offers" }
+                      }
+                    }
+                  },
+                  "price": {
+                    "type": "text",
+                    "style": "Body/Body",
+                    "copy": {
+                      "type": "cypher",
+                      "dictionary": "unified-offers",
+                      "text": "account_price_duration",
+                      "variables": {
+                        "PRICE": { "type": "currency", "amount": 799000, "currency": "IDR" },
+                        "TIME_UNIT": { "type": "cypher", "text": "offer_cadence_year", "dictionary": "unified-offers" }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "accountSection",
+          "key": "billing-details",
+          "title": {
+            "type": "text",
+            "copy": { "type": "cypher", "dictionary": "unified-commerce", "text": "subscription_details_billing_header", "variables": {} }
+          },
+          "items": [
+            {
+              "type": "accountItem",
+              "key": "payment_method",
+              "headline": {
+                "type": "text",
+                "copy": { "type": "cypher", "dictionary": "unified-commerce", "text": "account_label_gc_payment_method", "variables": {} }
+              },
+              "lineItems": [
+                {
+                  "type": "lineItem",
+                  "key": "payment_method_line_item",
+                  "imageText": {
+                    "type": "imageText",
+                    "image": {
+                      "type": "image",
+                      "altText": { "type": "cypher", "dictionary": "unified-commerce", "text": "payment_alttext_visa", "variables": {} },
+                      "pathData": { "type": "ripcutCypher", "key": "payment_ripcut_visa", "dictionary": "unified-commerce", "style": "rectangle" }
+                    },
+                    "text": {
+                      "type": "text",
+                      "style": "Body/Body",
+                      "copy": { "type": "copyText", "text": "••••8941", "variables": {} }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "accountItem",
+              "key": "billing_upcoming_charge",
+              "headline": {
+                "type": "text",
+                "copy": { "type": "cypher", "dictionary": "unified-commerce", "text": "account_label_next_payment", "variables": {} }
+              },
+              "lineItems": [
+                {
+                  "type": "lineItem",
+                  "key": "upcoming_charge_line_item",
+                  "name": {
+                    "type": "text",
+                    "copy": {
+                      "type": "copyText",
+                      "text": "{date}",
+                      "variables": { "date": { "type": "date", "date": "2027-04-08T14:41:57Z", "format": "long" } }
+                    }
+                  },
+                  "price": {
+                    "type": "text",
+                    "copy": { "type": "copyText", "text": "{amount}", "variables": { "amount": { "type": "currency", "amount": 799000, "currency": "IDR" } } }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "accountItem",
+              "key": "billing_last_payment",
+              "headline": {
+                "type": "text",
+                "copy": { "type": "cypher", "dictionary": "unified-commerce", "text": "account_label_last_payment", "variables": {} }
+              },
+              "lineItems": [
+                {
+                  "type": "lineItem",
+                  "key": "last_payment_line_item",
+                  "name": {
+                    "type": "text",
+                    "copy": {
+                      "type": "copyText",
+                      "text": "{date}",
+                      "variables": { "date": { "type": "date", "date": "2026-04-08T14:41:57Z", "format": "long" } }
+                    }
+                  },
+                  "price": {
+                    "type": "text",
+                    "copy": { "type": "copyText", "text": "{amount}", "variables": { "amount": { "type": "currency", "amount": 799000, "currency": "IDR" } } }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "initialFocus": "",
+    "screenType": "subscription-details",
+    "templateId": "subscription-details"
+  },
+  "metadata": { "configurationId": "subscription-details:subscription-details-platform:default::1707423093" }
+}

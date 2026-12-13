@@ -1,0 +1,20 @@
+create extension if not exists pgcrypto;
+create table public.accounts (id uuid primary key default gen_random_uuid(),owner_id uuid not null references auth.users(id) on delete cascade,name text not null,email text not null,service text not null check(service in('Netflix','Disney+')),status text not null default 'Aktif',plan text not null default '-',days_left int not null default 0,billing_date text not null default '-',encrypted_cookies text not null,auto_kick boolean not null default false,payment_method text,notes text,last_sync timestamptz default now(),created_at timestamptz not null default now(),updated_at timestamptz not null default now());
+create table public.devices (id text not null,account_id uuid not null references public.accounts(id) on delete cascade,name text not null,type text not null,last_active text not null,profile_name text,last_watched text,is_trusted boolean not null default false,is_current_dashboard boolean not null default false,primary key(account_id,id));
+create table public.profiles (id text not null,account_id uuid not null references public.accounts(id) on delete cascade,name text not null,avatar text not null default '',encrypted_pin text,is_locked boolean not null default false,is_owner boolean not null default false,last_watched text,last_active text,primary key(account_id,id));
+create table public.access_codes (id uuid primary key default gen_random_uuid(),account_id uuid not null references public.accounts(id) on delete cascade,profile_id text not null,code_hash text not null unique,label text,expires_at timestamptz,active boolean not null default true,created_at timestamptz not null default now());
+create table public.audit_logs (id uuid primary key default gen_random_uuid(),account_id uuid references public.accounts(id) on delete cascade,owner_id uuid not null references auth.users(id) on delete cascade,action text not null,detail text not null,ip inet,created_at timestamptz not null default now());
+create index accounts_owner_idx on public.accounts(owner_id);create index audit_account_idx on public.audit_logs(account_id,created_at desc);
+alter table public.accounts enable row level security;alter table public.devices enable row level security;alter table public.profiles enable row level security;alter table public.access_codes enable row level security;alter table public.audit_logs enable row level security;
+create policy "owners manage accounts" on public.accounts for all using(owner_id=auth.uid()) with check(owner_id=auth.uid());
+create policy "owners manage devices" on public.devices for all using(exists(select 1 from public.accounts a where a.id=account_id and a.owner_id=auth.uid()));
+create policy "owners manage profiles" on public.profiles for all using(exists(select 1 from public.accounts a where a.id=account_id and a.owner_id=auth.uid()));
+create policy "owners manage codes" on public.access_codes for all using(exists(select 1 from public.accounts a where a.id=account_id and a.owner_id=auth.uid()));
+create policy "owners read logs" on public.audit_logs for select using(owner_id=auth.uid());
+
+grant usage on schema public to anon, authenticated, service_role;
+grant select,insert,update,delete on public.accounts to authenticated, service_role;
+grant select,insert,update,delete on public.devices to authenticated, service_role;
+grant select,insert,update,delete on public.profiles to authenticated, service_role;
+grant select,insert,update,delete on public.access_codes to authenticated, service_role;
+grant select,insert,update,delete on public.audit_logs to authenticated, service_role;

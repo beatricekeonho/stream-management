@@ -1,0 +1,5 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { createOwnerToken } from '@/lib/auth-token';
+import { createUserClient, isSupabaseConfigured } from '@/lib/supabase/server';
+export async function POST(request:Request){const {email,password}=z.object({email:z.string().email(),password:z.string().min(6).max(200)}).parse(await request.json());if(isSupabaseConfigured()){const {error}=await (await createUserClient()).auth.signInWithPassword({email,password});if(error)return NextResponse.json({error:'Email atau kata sandi tidak valid'},{status:401});return NextResponse.json({ok:true})}const expectedEmail=process.env.OWNER_EMAIL||'owner@streampanel.local',expectedPassword=process.env.OWNER_PASSWORD||'stream123';if(email!==expectedEmail||password!==expectedPassword)return NextResponse.json({error:'Email atau kata sandi tidak valid'},{status:401});const response=NextResponse.json({ok:true});response.cookies.set('stream_owner',await createOwnerToken(),{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:60*60*24*7});return response}
