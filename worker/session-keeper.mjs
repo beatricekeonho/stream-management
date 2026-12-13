@@ -20,7 +20,7 @@ const {
   OUTLOOK_READER_BASE_URL = 'https://outlookreader.my.id',
   POLL_INTERVAL_MS = String(15 * 60 * 1000),
   SESSION_DIR = '.worker-sessions',
-  CHROME_CHANNEL = 'chrome',
+  CHROME_CHANNEL = '',
   HEADLESS = 'true',
 } = env;
 
@@ -201,7 +201,7 @@ const runOnce = async (browser) => {
 };
 
 const main = async () => {
-  const browser = await chromium.launch({ channel: CHROME_CHANNEL, headless: HEADLESS !== 'false' });
+  const browser = await chromium.launch({ headless: HEADLESS !== 'false', ...(CHROME_CHANNEL ? { channel: CHROME_CHANNEL } : {}) });
   try {
     do {
       await runOnce(browser);
