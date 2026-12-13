@@ -48,6 +48,20 @@ const encrypt = (plain) => {
   return `v2.${iv.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}.${encrypted.toString('base64url')}`;
 };
 
+const parseSessionPayload = (plain) => {
+  try {
+    return JSON.parse(plain);
+  } catch (error) {
+    // Sesi lama kadang tersimpan terpotong (kurung penutup hilang di akhir).
+    for (let extra = 1; extra <= 3; extra++) {
+      try {
+        return JSON.parse(plain + '}'.repeat(extra));
+      } catch {}
+    }
+    throw error;
+  }
+};
+
 const parseCredentials = (value) => {
   if (value && typeof value === 'object') return value;
   const parts = String(value || '').split('|').map((part) => part.trim()).filter(Boolean);
@@ -173,7 +187,7 @@ const runOnce = async (browser) => {
   const accounts = await response.json();
   for (const account of accounts) {
     try {
-      const session = JSON.parse(decrypt(account.encrypted_cookies));
+      const session = parseSessionPayload(decrypt(account.encrypted_cookies));
       const credentials = parseCredentials(session.credentials);
       if (!credentials.email || !credentials.password) {
         log('lewati (tanpa kredensial login)', account.service, account.id.slice(0, 8));
