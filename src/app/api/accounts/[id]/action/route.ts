@@ -15,7 +15,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     const { id } = await params;
     const mockAccountsDB = getMockAccountsDB();
-    const body = z.object({action:z.enum(['KICK_DEVICE','KICK_UNTRUSTED','KICK_ALL','TRUST_ALL','TOGGLE_TRUST','UPDATE_PIN','UPDATE_NAME','UPDATE_AVATAR','TOGGLE_AUTOKICK','REQUEST_OTP','VERIFY_OTP','SYNC','UPDATE_SESSION','UPDATE_QUOTA']),deviceId:z.string().max(200).optional(),profileId:z.string().max(200).optional(),newPin:z.string().regex(/^\d{4}$/).optional(),profileName:z.string().trim().min(1).max(50).optional(),avatarId:z.string().max(200).optional(),avatarUrl:z.string().max(500).optional(),passcode:z.string().regex(/^\d{4,6}$/).optional(),actionGrant:z.string().max(5000).optional(),session:z.string().min(3).max(100000).optional(),maxUsers:z.number().int().min(1).max(50).optional(),accountType:z.string().max(60).optional()}).parse(await req.json());
+    const body = z.object({action:z.enum(['KICK_DEVICE','KICK_UNTRUSTED','KICK_ALL','TRUST_ALL','TOGGLE_TRUST','UPDATE_PIN','UPDATE_NAME','UPDATE_AVATAR','TOGGLE_AUTOKICK','REQUEST_OTP','VERIFY_OTP','SYNC','UPDATE_SESSION','UPDATE_QUOTA','UPDATE_NOTES','ADD_PROFILE','UPDATE_STATUS']),deviceId:z.string().max(200).optional(),profileId:z.string().max(200).optional(),newPin:z.string().regex(/^\d{4}$/).optional(),profileName:z.string().trim().min(1).max(50).optional(),avatarId:z.string().max(200).optional(),avatarUrl:z.string().max(500).optional(),avatarKey:z.string().max(200).optional(),isKids:z.boolean().optional(),status:z.enum(['Aktif','Perlu tindakan','Expired']).optional(),passcode:z.string().regex(/^\d{4,6}$/).optional(),actionGrant:z.string().max(5000).optional(),session:z.string().min(3).max(100000).optional(),maxUsers:z.number().int().min(1).max(50).optional(),accountType:z.string().max(60).optional(),notes:z.string().max(5000).optional()}).parse(await req.json());
     const user=isSupabaseConfigured()?await currentUser():null;
     if(isSupabaseConfigured()&&!user)return NextResponse.json({error:'Unauthorized'},{status:401});
     const account = user ? await findAccount(user.id,id) : mockAccountsDB.find((a) => a.id === id);
@@ -81,10 +81,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     if (body.action === 'SYNC' || body.action === 'UPDATE_SESSION') {
-      const activeService = body.action === 'UPDATE_SESSION' ? createProvider(account.service, body.session!) : service;
-      const synced = await activeService.validateAndSync();
       const encryptedSession = body.action === 'UPDATE_SESSION' ? encryptCookie(body.session!) : null;
-      if (encryptedSession) account.encryptedCookies = encryptedSession;
+      if (encryptedSession) {
+        account.encryptedCookies = encryptedSession;
+        const parsedSession = parseSessionInput(body.session!);
+        console.log('[UPDATE_SESSION]', JSON.stringify({ outlook: { email: Boolean(parsedSession.outlook.email), appPassword: Boolean(parsedSession.outlook.appPassword), accessToken: Boolean(parsedSession.outlook.accessToken), clientId: Boolean(parsedSession.outlook.clientId), refreshToken: Boolean(parsedSession.outlook.refreshToken) }, hasToken: Boolean(parsedSession.token), hasRefresh: Boolean(parsedSession.refreshToken) }));
+        if (user) { const saved = await createAdminClient().from('accounts').update({ encrypted_cookies: encryptedSession, updated_at: new Date().toISOString() }).eq('id', id).eq('owner_id', user.id); if (saved.error) throw saved.error; }
+      }
+      const activeService = encryptedSession ? createProvider(account.service, body.session!) : service;
+      const synced = await activeService.validateAndSync();
       if (synced.email) account.email = synced.email;
       account.plan = synced.plan || account.plan;
       if (typeof synced.daysLeft === 'number') account.daysLeft = synced.daysLeft;
@@ -113,6 +118,28 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       account.maxUsers = body.maxUsers!;
       if (body.accountType) account.accountType = body.accountType;
       if (user) await createAdminClient().from('accounts').update({ max_users: body.maxUsers, account_type: body.accountType || account.accountType || null, updated_at: new Date().toISOString() }).eq('id', id).eq('owner_id', user.id);
+    }
+
+    if (body.action === 'UPDATE_NOTES') {
+      account.notes = body.notes || '';
+      if (user) await createAdminClient().from('accounts').update({ notes: account.notes || null, updated_at: new Date().toISOString() }).eq('id', id).eq('owner_id', user.id);
+    }
+
+    if (body.action === 'ADD_PROFILE') {
+      const accepted = await service.addProfile(body.profileName!, body.avatarKey, body.isKids);
+      if (!accepted) return NextResponse.json({ error: 'Provider menolak tambah profil' }, { status: 400 });
+      const synced = await service.validateAndSync();
+      const knownProfiles = new Map(account.profiles.map((profile) => [profile.id, profile]));
+      account.profiles = synced.profiles.map((profile) => ({ ...profile, pin: knownProfiles.get(profile.id)?.pin || profile.pin }));
+      if (user) {
+        const profileRows = account.profiles.map((profile) => ({ account_id: id, id: profile.id, name: profile.name, avatar: profile.avatar || '', encrypted_pin: profile.pin || null, is_locked: Boolean(profile.isLocked), is_owner: Boolean(profile.isOwner), last_watched: profile.lastWatched || null, last_active: profile.lastActive || null }));
+        if (profileRows.length) { const upsert = await createAdminClient().from('profiles').upsert(profileRows, { onConflict: 'account_id,id' }); if (upsert.error) throw upsert.error; }
+      }
+    }
+
+    if (body.action === 'UPDATE_STATUS') {
+      account.status = body.status!;
+      if (user) await createAdminClient().from('accounts').update({ status: body.status, updated_at: new Date().toISOString() }).eq('id', id).eq('owner_id', user.id);
     }
 
     if (body.action === 'TOGGLE_AUTOKICK') {
@@ -155,13 +182,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       if(user)await createAdminClient().from('profiles').update({avatar:body.avatarUrl||body.avatarId}).eq('account_id',id).eq('id',body.profileId!);
     }
 
-    if (service instanceof DisneyCookieService) {
-      const updatedSession = service.getUpdatedSessionPayload();
-      if (updatedSession) {
-        const encrypted = encryptCookie(updatedSession);
-        account.encryptedCookies = encrypted;
-        if (user) { const saved = await createAdminClient().from('accounts').update({ encrypted_cookies: encrypted }).eq('id', id).eq('owner_id', user.id); if (saved.error) throw saved.error; }
-      }
+    const updatedSession = service.getUpdatedSessionPayload();
+    if (updatedSession) {
+      const encrypted = encryptCookie(updatedSession);
+      account.encryptedCookies = encrypted;
+      if (user) { const saved = await createAdminClient().from('accounts').update({ encrypted_cookies: encrypted }).eq('id', id).eq('owner_id', user.id); if (saved.error) throw saved.error; }
     }
 
     if(user){await audit(user.id,id,body.action,'Aksi akun berhasil dijalankan');return NextResponse.json(await findAccount(user.id,id));}

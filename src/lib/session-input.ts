@@ -4,6 +4,7 @@ export interface OutlookSessionInput {
   accessToken: string;
   clientId: string;
   refreshToken: string;
+  apiKey: string;
 }
 
 export interface SessionInput {
@@ -15,13 +16,28 @@ export interface SessionInput {
   outlook: OutlookSessionInput;
 }
 
-const emptyOutlook = (): OutlookSessionInput => ({ email: '', appPassword: '', accessToken: '', clientId: '', refreshToken: '' });
+const emptyOutlook = (): OutlookSessionInput => ({ email: '', appPassword: '', accessToken: '', clientId: '', refreshToken: '', apiKey: '' });
 
-/** Menerima objek outlook atau string pipa: email|password|refresh_token|client_id */
+/** Menerima objek outlook atau string pipa (urutan bebas): email|password|refresh_token|client_id */
 const parseOutlook = (value: unknown): OutlookSessionInput => {
   if (typeof value === 'string') {
-    const [email, password, refreshToken, clientId] = value.split('|').map((part) => part.trim());
-    return { email: email || '', appPassword: (password || '').replace(/\s+/g, ''), accessToken: '', clientId: clientId || '', refreshToken: refreshToken || '' };
+    const parts = value.split('|').map((part) => part.trim()).filter(Boolean);
+    const result = emptyOutlook();
+    const rest: string[] = [];
+    for (const part of parts) {
+      if (!result.email && part.includes('@')) { result.email = part; continue; }
+      if (!result.clientId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part)) { result.clientId = part; continue; }
+      rest.push(part);
+    }
+    rest.sort((a, b) => b.length - a.length);
+    if (rest.length === 1) {
+      if (result.clientId) result.refreshToken = rest[0];
+      else result.appPassword = rest[0].replace(/\s+/g, '');
+    } else if (rest.length >= 2) {
+      result.refreshToken = rest[0];
+      result.appPassword = rest[1].replace(/\s+/g, '');
+    }
+    return result;
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const source = value as Record<string, unknown>;
@@ -31,6 +47,7 @@ const parseOutlook = (value: unknown): OutlookSessionInput => {
       accessToken: typeof source.accessToken === 'string' ? source.accessToken.trim() : '',
       clientId: typeof source.clientId === 'string' ? source.clientId.trim() : '',
       refreshToken: typeof source.refreshToken === 'string' ? source.refreshToken : '',
+      apiKey: typeof source.apiKey === 'string' ? source.apiKey.trim() : '',
     };
   }
   return emptyOutlook();
@@ -62,7 +79,8 @@ export function parseSessionInput(raw: string): SessionInput {
       const gmailAppPassword = typeof parsed.gmailAppPassword === 'string' ? parsed.gmailAppPassword.replace(/\s+/g, '') : '';
       const gmailEmail = typeof parsed.gmailEmail === 'string' ? parsed.gmailEmail.trim() : '';
       const outlook = parseOutlook(parsed.outlook);
-      if (cookies || token || gmailAppPassword || outlook.appPassword || outlook.accessToken) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, outlook };
+      if (!outlook.apiKey && typeof parsed.outlookApiKey === 'string') outlook.apiKey = parsed.outlookApiKey.trim();
+      if (cookies || token || gmailAppPassword || outlook.appPassword || outlook.accessToken || outlook.apiKey) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, outlook };
       if (trimmed.startsWith('{')) throw new Error(`JSON sesi tidak punya field yang dikenal (ditemukan: ${Object.keys(parsed).slice(0, 8).join(', ') || 'kosong'})`);
     } else if (parseFailed && trimmed.startsWith('{')) {
       throw new Error('JSON sesi tidak valid (mungkin terpotong). Salin ulang seluruh nilai dari browser.');

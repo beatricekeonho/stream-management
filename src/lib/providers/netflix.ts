@@ -1,7 +1,9 @@
 import { StreamDevice, StreamProfile } from '@/types/stream';
 import { normalizeCookieHeader } from '../crypto';
 import { parseSessionInput, OutlookSessionInput } from '../session-input';
-import { extractReactContext, parseNetflixAccount, parseNetflixMembership } from './netflix-parser';
+import { extractOtp } from '../imap-otp';
+import { fetchOutlookInbox } from '../outlook-reader';
+import { extractReactContext, findStringByKey, parseNetflixAccount, parseNetflixMembership, readEscapedString } from './netflix-parser';
 import { fetchNetflixOtp } from '../outlook-otp';
 
 export interface ProviderSyncResult {
@@ -19,6 +21,7 @@ const WEB_BASE = process.env.NETFLIX_BASE_URL || 'https://www.netflix.com';
 const SIGN_OUT_DEVICE_PERSISTED_QUERY = { id: '9deb6006-22b3-4362-9fb2-9ed88ba30869', version: 102 };
 const UPDATE_PROFILE_INFO_PERSISTED_QUERY = { id: 'cfd14150-9a88-4075-8278-e9fb8ce4baa0', version: 102 };
 const UPDATE_PROFILE_ACCESS_PIN_PERSISTED_QUERY = { id: 'd1528f2f-ed01-4dc1-b870-ee91bb2c3850', version: 102 };
+const ADD_PROFILE_PERSISTED_QUERY = { id: 'cca89a76-1986-49a9-9c8f-afaa2c098ead', version: 102 };
 
 const MOCK_SYNC: ProviderSyncResult = {
   valid: true,
@@ -43,9 +46,12 @@ export class NetflixCookieService {
   protected gmailAppPassword: string;
   protected gmailEmail: string;
   protected outlook: OutlookSessionInput;
+  protected rawSession: string;
+  protected updatedSessionPayload: string | null = null;
 
   constructor(rawCookies: string) {
     const session = parseSessionInput(rawCookies);
+    this.rawSession = rawCookies;
     this.cookieHeader = session.cookies ? normalizeCookieHeader(session.cookies) : '';
     this.token = session.token;
     this.refreshToken = session.refreshToken;
@@ -54,9 +60,13 @@ export class NetflixCookieService {
     this.outlook = session.outlook;
   }
 
+  getUpdatedSessionPayload(): string | null {
+    return this.updatedSessionPayload;
+  }
+
   protected getHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36',
       'Accept': 'application/json, text/plain, */*',
     };
     if (this.cookieHeader) headers.Cookie = this.cookieHeader;
@@ -64,20 +74,102 @@ export class NetflixCookieService {
     return headers;
   }
 
-  private async fetchPage(path: string): Promise<string> {
+  private mfaPromise: Promise<void> | null = null;
+  private lastMfaAt = 0;
+
+  private async fetchPage(path: string, allowMfa = true): Promise<string> {
     const response = await fetch(`${WEB_BASE}${path}`, {
       headers: { ...this.getHeaders(), Accept: 'text/html,application/xhtml+xml' },
       redirect: 'follow',
       cache: 'no-store',
     });
+    this.mergeSetCookies(response);
     if (response.status === 401 || response.status === 403) throw new Error('Sesi Netflix ditolak. Tempel ulang cookies dari browser.');
     if (!response.ok) throw new Error(`Netflix error (HTTP ${response.status})`);
     const html = await response.text();
-    if (!extractReactContext(html)) {
-      if (response.url.includes('/mfa') || html.includes('/mfa')) throw new Error('Netflix meminta verifikasi MFA. Verifikasi sekali di browser, lalu salin cookies terbaru.');
-      throw new Error('Data akun Netflix tidak ditemukan. Cookies mungkin tidak valid atau sudah kedaluwarsa.');
+    if (response.url.includes('/mfa')) {
+      if (!allowMfa) throw new Error('MFA Netflix masih diperlukan setelah verifikasi');
+      await this.handleMfa(html);
+      return this.fetchPage(path, false);
     }
+    if (!extractReactContext(html)) throw new Error('Data akun Netflix tidak ditemukan. Cookies mungkin tidak valid atau sudah kedaluwarsa.');
     return html;
+  }
+
+  private mergeSetCookies(response: Response): void {
+    const lines = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
+    if (!lines.length) return;
+    const jar = new Map(this.cookieHeader.split(';').map((c) => c.trim()).filter(Boolean).map((c) => { const index = c.indexOf('='); return [c.slice(0, index), c.slice(index + 1)]; }));
+    for (const line of lines) {
+      const pair = line.split(';')[0];
+      const index = pair.indexOf('=');
+      const name = pair.slice(0, index).trim();
+      const value = pair.slice(index + 1).trim();
+      if (!name) continue;
+      if (value === '') jar.delete(name); else jar.set(name, value);
+    }
+    this.cookieHeader = [...jar.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+  }
+
+  private async handleMfa(html: string): Promise<void> {
+    if (this.mfaPromise) { await this.mfaPromise; return; }
+    if (this.lastMfaAt && Date.now() - this.lastMfaAt < 120000) return;
+    this.mfaPromise = this.completeMfa(html).finally(() => { this.mfaPromise = null; this.lastMfaAt = Date.now(); });
+    await this.mfaPromise;
+    this.persistUpdatedSession();
+  }
+
+  private async mfaScreen(variables: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await fetch(`${WEB_BASE}/graphql`, {
+      method: 'POST',
+      headers: { ...this.getHeaders(), 'Content-Type': 'application/json', Origin: WEB_BASE, Referer: `${WEB_BASE}/mfa`, 'x-netflix.context.operation-name': 'CLCSScreenUpdate' },
+      body: JSON.stringify({ operationName: 'CLCSScreenUpdate', variables, extensions: { persistedQuery: { id: 'f3662c17-588f-42e0-b6eb-f5b06b224492', version: 102 } } }),
+      cache: 'no-store',
+    });
+    this.mergeSetCookies(response);
+    if (!response.ok) throw new Error(`Netflix MFA error (HTTP ${response.status})`);
+    return (await response.json()) as Record<string, unknown>;
+  }
+
+  private async completeMfa(html: string): Promise<void> {
+    const { email, appPassword, refreshToken, clientId, apiKey } = this.outlook;
+    if (!apiKey) throw new Error('MFA Netflix diperlukan. Isi outlookApiKey pada sesi akun, atau verifikasi manual di browser lalu tempel cookies baru.');
+    const serverState = readEscapedString(html, '"serverState":"');
+    const serverScreenUpdate = readEscapedString(html, 'requestScreenUpdate_serverScreenUpdate":"');
+    if (!serverState || !serverScreenUpdate) throw new Error('Halaman MFA Netflix tidak dikenali');
+    const sendAt = Date.now();
+    const sent = await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState, serverScreenUpdate, inputFields: [] });
+    const nextState = findStringByKey(sent, 'serverState')[0] ?? serverState;
+    const nextScreen = findStringByKey(sent, 'serverScreenUpdate')[0] ?? serverScreenUpdate;
+    const code = await this.waitForOutlookCode(sendAt - 5000, 60000);
+    if (!code) throw new Error('Kode MFA Netflix tidak ditemukan di Outlook');
+    await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState: nextState, serverScreenUpdate: nextScreen, inputFields: [{ name: 'challengeOtp', value: { stringValue: code } }] });
+  }
+
+  private async waitForOutlookCode(after: number, timeoutMs: number): Promise<string | null> {
+    const { email, appPassword, refreshToken, clientId, apiKey } = this.outlook;
+    const deadline = Date.now() + timeoutMs;
+    do {
+      const inbox = await fetchOutlookInbox({ apiKey, credentials: [email, appPassword, refreshToken, clientId].join('|') });
+      for (const message of inbox.messages) {
+        const received = message.date ? Date.parse(message.date) : 0;
+        if (received && received < after) continue;
+        const content = [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n');
+        const code = extractOtp(content, 6);
+        if (code) return code;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    } while (Date.now() < deadline);
+    return null;
+  }
+
+  private persistUpdatedSession(): void {
+    try {
+      const original = JSON.parse(this.rawSession) as Record<string, unknown>;
+      this.updatedSessionPayload = JSON.stringify({ ...original, cookies: this.cookieHeader });
+    } catch {
+      this.updatedSessionPayload = this.cookieHeader;
+    }
   }
 
   async validateAndSync(): Promise<ProviderSyncResult> {
@@ -92,7 +184,7 @@ export class NetflixCookieService {
   }
 
   private async webGraphql(operationName: string, variables: Record<string, unknown>, persistedQuery: { id: string; version: number }): Promise<{ errors?: unknown[] } | null> {
-    const response = await fetch(`${WEB_BASE}/graphql`, {
+    const send = () => fetch(`${WEB_BASE}/graphql`, {
       method: 'POST',
       headers: {
         ...this.getHeaders(),
@@ -104,7 +196,18 @@ export class NetflixCookieService {
       body: JSON.stringify({ operationName, variables, extensions: { persistedQuery } }),
       cache: 'no-store',
     });
+    let response = await send();
+    this.mergeSetCookies(response);
+    if (response.url.includes('/mfa')) {
+      const mfaPage = await fetch(`${WEB_BASE}/mfa`, { headers: { ...this.getHeaders(), Accept: 'text/html' }, cache: 'no-store' });
+      this.mergeSetCookies(mfaPage);
+      await this.handleMfa(await mfaPage.text());
+      response = await send();
+      this.mergeSetCookies(response);
+    }
     if (!response.ok) throw new Error(`Netflix error (HTTP ${response.status})`);
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('json')) throw new Error('Netflix mengembalikan respons tak terduga untuk aksi ini');
     return (await response.json().catch(() => null)) as { errors?: unknown[] } | null;
   }
 
@@ -130,17 +233,43 @@ export class NetflixCookieService {
     return !payload?.errors?.length;
   }
 
+  /** Tambah profil baru (Netflix). */
+  async addProfile(name: string, avatarKey = 'icon25', isKids = false): Promise<boolean> {
+    if (!name.trim()) throw new Error('Nama profil tidak boleh kosong');
+    const payload = await this.webGraphql('AddProfile', { name: name.trim(), avatarKey, isKids }, ADD_PROFILE_PERSISTED_QUERY);
+    return !payload?.errors?.length;
+  }
+
   async getHouseholdCode(): Promise<{ code: string; expiresIn: number; signInCode?: string; householdCode?: string }> {
-    const { email, appPassword, accessToken, clientId, refreshToken } = this.outlook;
-    if (!email || (!appPassword && !accessToken && !(clientId && refreshToken))) {
+    const { email, appPassword, accessToken, clientId, refreshToken, apiKey } = this.outlook;
+    if (!apiKey && (!email || (!appPassword && !accessToken && !(clientId && refreshToken)))) {
       if (process.env.ALLOW_MOCK_DATA === 'true') return { code: String(Math.floor(1000 + Math.random() * 9000)), expiresIn: 120 };
       throw new Error('Kredensial Outlook belum diisi untuk membaca OTP Netflix');
     }
-    const after = Date.now() - 10 * 60000;
-    const [signInCode, householdCode] = await Promise.all([
-      fetchNetflixOtp({ email, appPassword, accessToken, clientId, refreshToken, after, digits: 4, timeoutMs: 15000 }),
-      fetchNetflixOtp({ email, appPassword, accessToken, clientId, refreshToken, after, digits: 6, timeoutMs: 15000 }),
-    ]);
+    let signInCode: string | null = null;
+    let householdCode: string | null = null;
+    if (apiKey) {
+      const inbox = await fetchOutlookInbox({ apiKey, credentials: [email, appPassword, refreshToken, clientId].join('|') });
+      const messages = inbox.messages.map((message) => ({ subject: message.subject || '', content: [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n') }));
+      const findCode = (digits: number) => {
+        for (const message of messages) {
+          if (/verification|verifikasi/i.test(message.subject)) continue;
+          const code = extractOtp(message.content, digits);
+          if (code) return code;
+        }
+        return null;
+      };
+      signInCode = findCode(4);
+      householdCode = findCode(6);
+    } else {
+      const after = Date.now() - 10 * 60000;
+      const [signIn, household] = await Promise.all([
+        fetchNetflixOtp({ email, appPassword, accessToken, clientId, refreshToken, after, digits: 4, timeoutMs: 15000 }),
+        fetchNetflixOtp({ email, appPassword, accessToken, clientId, refreshToken, after, digits: 6, timeoutMs: 15000 }),
+      ]);
+      signInCode = signIn;
+      householdCode = household;
+    }
     if (!signInCode && !householdCode) throw new Error('Kode Netflix (sign-in/household) tidak ditemukan di Outlook');
     return { code: householdCode || signInCode || '', expiresIn: 900, signInCode: signInCode || undefined, householdCode: householdCode || undefined };
   }

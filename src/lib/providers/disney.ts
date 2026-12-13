@@ -68,12 +68,6 @@ export class DisneyCookieService extends NetflixCookieService {
     if (!response.ok) throw new Error(`Disney API error (HTTP ${response.status})`);
   }
 
-  private updatedSessionPayload: string | null = null;
-
-  getUpdatedSessionPayload(): string | null {
-    return this.updatedSessionPayload;
-  }
-
   /** Refresh access token lewat endpoint OIDC Disney memakai refresh token dari sesi. */
   private async refreshAccessToken(): Promise<void> {
     if (!this.refreshToken) throw new Error('Refresh token tidak ada. Tempel ulang sesi Disney+ dari browser.');
@@ -185,6 +179,10 @@ export class DisneyCookieService extends NetflixCookieService {
   override async updateProfileName(profileId: string, name: string): Promise<boolean> {
     if (!name.trim()) throw new Error('Nama profil tidak boleh kosong');
     return parseDisneyAccepted(await this.graphql('updateProfileName', UPDATE_PROFILE_NAME_MUTATION, { input: { profileId, profileName: name.trim() } }), 'updateProfileName');
+  }
+
+  override async addProfile(): Promise<boolean> {
+    throw new Error('Tambah profil belum didukung untuk Disney+');
   }
 
   override async updateProfileAvatar(profileId: string, avatarId: string): Promise<boolean> {

@@ -31,7 +31,7 @@ export async function refreshOutlookAccessToken(clientId: string, refreshToken: 
  */
 export async function fetchNetflixOtp(options: OutlookCredentials & { after: number; timeoutMs?: number; digits?: number }): Promise<string | null> {
   let accessToken = options.accessToken;
-  if (!accessToken && options.refreshToken && options.clientId) {
+  if (!accessToken && !options.appPassword && options.refreshToken && options.clientId) {
     accessToken = await refreshOutlookAccessToken(options.clientId, options.refreshToken);
   }
   return fetchOtpFromImap({

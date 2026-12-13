@@ -56,36 +56,43 @@ export async function POST(req: Request) {
     const { name, service, cookies, note } = input;
 
     const provider = createProvider(service, cookies);
-    const syncedData = await provider.validateAndSync();
+    let syncedData = null;
+    let syncError: string | null = null;
+    try {
+      syncedData = await provider.validateAndSync();
+    } catch (error) {
+      syncError = error instanceof Error ? error.message : 'Gagal memvalidasi sesi';
+    }
 
     const newAccount: StreamAccount = {
       id: `acc-${Date.now()}`,
       name: name || `${service.toUpperCase()} BARU`,
-      email: name?.includes('@') ? name : syncedData.email,
+      email: name?.includes('@') ? name : syncedData?.email ?? '',
       service,
-      status: 'Aktif',
-      plan: syncedData.plan,
-      daysLeft: syncedData.daysLeft ?? 30,
-      billingDate: syncedData.billingDate || '12 Jan 2027',
+      status: syncedData ? 'Aktif' : 'Perlu tindakan',
+      plan: syncedData?.plan || '-',
+      daysLeft: syncedData?.daysLeft ?? 0,
+      billingDate: syncedData?.billingDate || '-',
       maxUsers: service === 'Disney+' ? 10 : 1,
       accountType: service === 'Disney+' ? '10 user' : '1 user 1 profile',
       encryptedCookies: encryptCookie(cookies),
       autoKick: false,
       lastSync: 'baru saja',
-      paymentMethod: syncedData.paymentMethod,
+      paymentMethod: syncedData?.paymentMethod,
       notes: note || undefined,
-      devices: syncedData.devices.map((device) => ({ ...device, isTrusted: true })),
-      profiles: syncedData.profiles,
+      devices: (syncedData?.devices ?? []).map((device) => ({ ...device, isTrusted: true })),
+      profiles: syncedData?.profiles ?? [],
     };
 
     if (isSupabaseConfigured()) {
       const user=await currentUser();
       if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
       const { id: _id, ...accountInput } = newAccount;
-      return NextResponse.json(await insertAccount(user.id,accountInput),{status:201});
+      const saved = await insertAccount(user.id,accountInput);
+      return NextResponse.json(syncError ? { ...saved, syncError } : saved, { status: 201 });
     }
     if(process.env.NODE_ENV==='production'&&process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Database belum dikonfigurasi'},{status:503});
-    mockAccountsDB.push(newAccount);return NextResponse.json(newAccount,{status:201});
+    mockAccountsDB.push(newAccount);return NextResponse.json(syncError ? { ...newAccount, syncError } : newAccount,{status:201});
   } catch (err: unknown) {
     console.error('[POST /api/accounts]', err);
     const message = err instanceof Error ? err.message : typeof err === 'object' && err && 'message' in err ? String(err.message) : 'Gagal memvalidasi cookies';

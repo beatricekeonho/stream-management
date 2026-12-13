@@ -14,7 +14,7 @@ export default function DashboardPage(){
  const load=async()=>{const res=await fetch('/api/accounts');if(res.ok)setAccounts(await res.json())};useEffect(()=>{load()},[]);
  const shown=useMemo(()=>accounts.filter(a=>(filter==='Semua'||a.service===filter)&&`${a.name} ${a.email}`.toLowerCase().includes(query.toLowerCase())),[accounts,filter,query]);
  const devices=accounts.reduce((sum,a)=>sum+a.devices.length,0),attention=accounts.filter(a=>a.status!=='Aktif').length;
- const add=async(e:React.FormEvent)=>{e.preventDefault();setLoading(true);const res=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)}),data=await res.json();setLoading(false);if(!res.ok)return setNotice(data.error||'Gagal menyimpan akun.');setModal(false);setForm({name:'',service:'Netflix',cookies:'',note:''});setNotice('Akun berhasil dihubungkan.');load()};
+ const add=async(e:React.FormEvent)=>{e.preventDefault();setLoading(true);const res=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)}),data=await res.json();setLoading(false);if(!res.ok)return setNotice(data.error||'Gagal menyimpan akun.');setModal(false);setForm({name:'',service:'Netflix',cookies:'',note:''});setNotice(data.syncError?`Akun tersimpan, tapi sync gagal: ${data.syncError}`:'Akun berhasil dihubungkan.');load()};
  return <main className="min-h-screen bg-[#F7F2EE] text-[#1F191A]">
   <aside className="fixed inset-y-0 left-0 z-40 hidden w-[92px] flex-col items-center border-r border-[#DED3CD] bg-[#241B1D] py-6 text-white lg:flex">
    <Link href="/" className="editorial grid h-11 w-11 place-items-center rounded-full bg-[#F2E8E2] text-xl font-bold italic text-[#6B1D1D]">S</Link>

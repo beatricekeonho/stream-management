@@ -11,7 +11,7 @@ const hash=(value:string)=>crypto.createHash('sha256').update(value.trim().toUpp
 const ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const generateCode=()=>Array.from({length:6},()=>ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
 
-type MockAccessCode={code:string;accountId:string;profileId:string;expiresAt:string|null;active:boolean;buyerUsername?:string;maxDevices?:number};
+type MockAccessCode={id:string;code:string;accountId:string;profileId:string;expiresAt:string|null;active:boolean;buyerUsername?:string;maxDevices?:number;plan?:string;duration?:string;location?:string;device?:string};
 const store=globalThis as typeof globalThis & {__streamPanelAccessCodes?:MockAccessCode[]};
 const mockAccessCodes=()=>{if(!store.__streamPanelAccessCodes)store.__streamPanelAccessCodes=[];return store.__streamPanelAccessCodes};
 
@@ -20,7 +20,7 @@ const createSchema=z.object({accountId:z.string().min(1),profileId:z.string().mi
 export async function GET(){
  if(!isSupabaseConfigured()){
    if(process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Layanan akses belum dikonfigurasi'},{status:503});
-   return NextResponse.json({codes:mockAccessCodes().filter((entry)=>entry.active).map((entry)=>({accountId:entry.accountId,profileId:entry.profileId,expiresAt:entry.expiresAt}))});
+   return NextResponse.json({codes:mockAccessCodes().filter((entry)=>entry.active).map((entry)=>({id:entry.id,accountId:entry.accountId,profileId:entry.profileId,expiresAt:entry.expiresAt,buyerUsername:entry.buyerUsername,maxDevices:entry.maxDevices,plan:entry.plan,duration:entry.duration,location:entry.location,device:entry.device}))});
  }
  const user=await currentUser();if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
  const db=createAdminClient();
@@ -28,9 +28,9 @@ export async function GET(){
  if(accountsError)throw accountsError;
  const ids=(accounts||[]).map((row)=>row.id);
  if(!ids.length)return NextResponse.json({codes:[]});
- const {data,error}=await db.from('access_codes').select('account_id,profile_id,expires_at').eq('active',true).in('account_id',ids);
+ const {data,error}=await db.from('access_codes').select('id,account_id,profile_id,expires_at,buyer_username,max_devices,plan,duration,location,device').eq('active',true).in('account_id',ids);
  if(error)throw error;
- return NextResponse.json({codes:(data||[]).map((row)=>({accountId:row.account_id,profileId:row.profile_id,expiresAt:row.expires_at}))});
+ return NextResponse.json({codes:(data||[]).map((row)=>({id:row.id,accountId:row.account_id,profileId:row.profile_id,expiresAt:row.expires_at,buyerUsername:row.buyer_username,maxDevices:row.max_devices,plan:row.plan,duration:row.duration,location:row.location,device:row.device}))});
 }
 
 export const maxDuration = 60;
@@ -42,22 +42,24 @@ export async function POST(request:Request){
    if(process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Supabase belum dikonfigurasi'},{status:503});
    const account=getMockAccountsDB().find((entry)=>entry.id===body.accountId);
    if(!account)return NextResponse.json({error:'Akun tidak ditemukan'},{status:404});
+   if(account.status!=='Aktif')return NextResponse.json({error:'Akun sedang bermasalah (Perlu tindakan). Perbaiki sesinya dulu sebelum membuat kode.'},{status:400});
    const activeMockCodes=mockAccessCodes().filter((entry)=>entry.accountId===body.accountId&&entry.active&&(!entry.expiresAt||new Date(entry.expiresAt)>new Date()));
    if(activeMockCodes.length>=(account.maxUsers??1))return NextResponse.json({error:'Kuota user akun penuh'},{status:400});
    const profile=account.profiles.find((entry)=>entry.id===body.profileId);
    if(profile&&body.pin)profile.pin=body.pin;
-   mockAccessCodes().push({code,accountId:body.accountId,profileId:body.profileId,expiresAt:body.expiresAt||null,active:true,buyerUsername:body.buyerUsername,maxDevices:body.maxDevices??1});
+   mockAccessCodes().push({id:crypto.randomUUID(),code,accountId:body.accountId,profileId:body.profileId,expiresAt:body.expiresAt||null,active:true,buyerUsername:body.buyerUsername,maxDevices:body.maxDevices??1,plan:body.plan,duration:body.duration,location:body.location,device:body.device});
    return NextResponse.json({code});
  }
  const user=await currentUser();if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
- const db=createAdminClient(),{data:account}=await db.from('accounts').select('id,max_users').eq('id',body.accountId).eq('owner_id',user.id).maybeSingle();
+ const db=createAdminClient(),{data:account}=await db.from('accounts').select('id,max_users,status').eq('id',body.accountId).eq('owner_id',user.id).maybeSingle();
  if(!account)return NextResponse.json({error:'Akun tidak ditemukan'},{status:404});
+ if(account.status!=='Aktif')return NextResponse.json({error:'Akun sedang bermasalah (Perlu tindakan). Perbaiki sesinya dulu sebelum membuat kode.'},{status:400});
  const {count,error:countError}=await db.from('access_codes').select('id',{count:'exact',head:true}).eq('account_id',body.accountId).eq('active',true).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`);
  if(countError)throw countError;
  if((count??0)>=(account.max_users??1))return NextResponse.json({error:'Kuota user akun penuh'},{status:400});
- if(body.pin){const pinUpdate=await db.from('profiles').update({encrypted_pin:body.pin}).eq('account_id',body.accountId).eq('id',body.profileId);if(pinUpdate.error)throw pinUpdate.error}
  const {error}=await db.from('access_codes').insert({account_id:body.accountId,profile_id:body.profileId,label:body.label||body.buyerUsername||null,code_hash:hash(code),expires_at:body.expiresAt||null,max_devices:body.maxDevices??1,buyer_username:body.buyerUsername||null,plan:body.plan||null,duration:body.duration||null,location:body.location||null,device:body.device||null});
  if(error)throw error;
+ if(body.pin){const pinUpdate=await db.from('profiles').update({encrypted_pin:body.pin}).eq('account_id',body.accountId).eq('id',body.profileId);if(pinUpdate.error)throw pinUpdate.error}
  return NextResponse.json({code});
 }
 
@@ -86,4 +88,24 @@ export async function PUT(request:Request){
  catch(error){return NextResponse.json({error:error instanceof Error?error.message:'Gagal mengambil kode household'},{status:400})}
  const profile=(account.profiles as unknown as Array<{id:string;name:string;encrypted_pin?:string|null}>).find(p=>p.id===access.profile_id);
  return NextResponse.json({...otp,service:account.service,profile:profile?.name||'Profil',pin:profile?.encrypted_pin&&profile.encrypted_pin!=='••••'?profile.encrypted_pin:''});
+}
+
+export async function DELETE(request:Request){
+ const {id}=z.object({id:z.string().min(1)}).parse(await request.json());
+ if(!isSupabaseConfigured()){
+  if(process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Layanan akses belum dikonfigurasi'},{status:503});
+  const entry=mockAccessCodes().find((code)=>code.id===id);
+  if(!entry)return NextResponse.json({error:'Kode tidak ditemukan'},{status:404});
+  entry.active=false;
+  return NextResponse.json({revoked:true});
+ }
+ const user=await currentUser();if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
+ const db=createAdminClient();
+ const {data:code}=await db.from('access_codes').select('id,account_id').eq('id',id).maybeSingle();
+ if(!code)return NextResponse.json({error:'Kode tidak ditemukan'},{status:404});
+ const {data:account}=await db.from('accounts').select('id').eq('id',code.account_id).eq('owner_id',user.id).maybeSingle();
+ if(!account)return NextResponse.json({error:'Kode tidak ditemukan'},{status:404});
+ const {error}=await db.from('access_codes').update({active:false}).eq('id',id);
+ if(error)throw error;
+ return NextResponse.json({revoked:true});
 }

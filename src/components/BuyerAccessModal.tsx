@@ -31,6 +31,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
     location: '',
     device: '',
     pin: fixedProfile && /^\d{4}$/.test(fixedProfile.pin) ? fixedProfile.pin : '',
+    maxDevices: '',
     type: defaultTypeText(fixedAccount?.service ?? 'Netflix', '1u', fixedAccount?.profiles.length ?? 0),
     purchaseDate: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16),
   });
@@ -79,19 +80,21 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
         : null;
     if (!target) return notify('Tidak ada profil kosong untuk layanan ini');
     const expiresAt = new Date(base.getTime() + durationDays(values.duration) * 86400000).toISOString();
+    const maxDevices = Number(values.maxDevices) || (target.account.accountType === 'semi private' ? 2 : 1);
     const response = await fetch('/api/access', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accountId: target.accountId, profileId: target.profileId, buyerUsername: values.seller, plan: values.plan, duration: values.duration, location: values.location, device: values.device, pin: values.pin || undefined, maxDevices: target.account.accountType === 'semi private' ? 2 : 1, expiresAt }),
+      body: JSON.stringify({ accountId: target.accountId, profileId: target.profileId, buyerUsername: values.seller, plan: values.plan, duration: values.duration, location: values.location, device: values.device, pin: values.pin || undefined, maxDevices, expiresAt }),
     });
     const created = await response.json().catch(() => null);
     if (!response.ok) return notify(created?.error || 'Gagal membuat kode akses');
+    const dataPin = values.pin || (/^\d{4}$/.test(target.profile?.pin || '') ? target.profile!.pin : '');
     setPicked({ account: target.account.name, profile: target.profile?.name ?? 'Profil' });
     setMessage(buildBuyerMessage({
       service: target.account.service,
       email: target.account.email,
       profile: target.profile?.name ?? 'Profil',
-      pin: values.pin || '-',
+      pin: dataPin || '-',
       plan: values.plan,
       typeText: values.type || defaultTypeText(target.account.service, values.plan, target.account.profiles.length),
       duration: values.duration,
@@ -101,6 +104,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
       sellerUsername: values.seller,
     }));
     notify('Kode akses dibuat.');
+    fetch('/api/access').then((res) => (res.ok ? res.json() : null)).then((data) => { if (data?.codes) setCodes(data.codes); }).catch(() => {});
   };
 
   const applyQuick = async () => {
@@ -146,6 +150,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
           <input value={form.location} onChange={(event) => setForm({ ...form, location: event.target.value })} placeholder="Lokasi" className={inputClass} />
           <input value={form.device} onChange={(event) => setForm({ ...form, device: event.target.value })} placeholder="Device" className={inputClass} />
           <input maxLength={4} value={form.pin} onChange={(event) => setForm({ ...form, pin: event.target.value.replace(/\D/g, '') })} placeholder="PIN profil" className={inputClass} />
+          <select value={form.maxDevices} onChange={(event) => setForm({ ...form, maxDevices: event.target.value })} className={inputClass}><option value="">Device: otomatis</option><option value="1">1 device</option><option value="2">2 device</option><option value="3">3 device</option></select>
         </div>
         <button onClick={() => generate()} className="mt-4 w-full rounded-full border border-[#6B1D1D] py-3 text-sm font-semibold text-[#6B1D1D]">Buat kode akses &amp; pesan</button>
         {message && (

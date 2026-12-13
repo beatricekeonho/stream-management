@@ -43,7 +43,7 @@ export async function fetchOtpFromImap(options: ImapOtpOptions): Promise<string 
     host,
     port,
     secure: true,
-    auth: accessToken ? { user, accessToken } : { user, pass: pass! },
+    auth: pass ? { user, pass } : { user, accessToken: accessToken! },
     logger: false,
   });
   await client.connect();

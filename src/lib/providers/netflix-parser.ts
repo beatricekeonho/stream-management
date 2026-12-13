@@ -4,6 +4,7 @@ type JsonObject = Record<string, unknown>;
 const object = (value: unknown): JsonObject => (value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {});
 const array = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
+const BACKSLASH = String.fromCharCode(92);
 
 /** Mengambil objek JSON dari `netflix.reactContext = {...};` yang tersemat di HTML Netflix. */
 export function extractReactContext(html: string): JsonObject | null {
@@ -40,21 +41,79 @@ export function extractReactContext(html: string): JsonObject | null {
   return null;
 }
 
-/** Netflix menanam objek JS, bukan JSON ketat (mis. `\'`); buang escape yang tidak valid untuk JSON. */
+/** Netflix menanam objek JS, bukan JSON ketat (mis. `\'` atau `\x40`); rapikan escape agar valid untuk JSON. */
 const sanitizeEscapes = (raw: string): string => {
-  const BACKSLASH = String.fromCharCode(92);
   const allowed = '"' + BACKSLASH + '/bfnrtu';
   let output = '';
   for (let index = 0; index < raw.length; index++) {
     const char = raw[index];
-    if (char === BACKSLASH) {
-      const next = raw[index + 1];
-      if (next && allowed.includes(next)) output += char;
-    } else {
+    if (char !== BACKSLASH) {
       output += char;
+      continue;
+    }
+    const next = raw[index + 1];
+    if (next === 'x' && /^[0-9a-fA-F]{2}$/.test(raw.slice(index + 2, index + 4))) {
+      output += String.fromCharCode(parseInt(raw.slice(index + 2, index + 4), 16));
+      index += 3;
+      continue;
+    }
+    const validUnicode = next === 'u' && /^[0-9a-fA-F]{4}$/.test(raw.slice(index + 2, index + 6));
+    if (next && (next === 'u' ? validUnicode : allowed.includes(next))) output += char;
+  }
+  return output;
+};
+
+/** Decode isi string literal JS (mis. `{\"a\":1}`) menjadi teks mentah. */
+const decodeJsString = (raw: string): string => {
+  const escapes: Record<string, string> = { n: '\n', r: '\r', t: '\t', [BACKSLASH]: BACKSLASH, "'": "'", '"': '"' };
+  let output = '';
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index];
+    if (char !== BACKSLASH) {
+      output += char;
+      continue;
+    }
+    const next = raw[index + 1];
+    if (next === 'u') {
+      output += String.fromCharCode(parseInt(raw.slice(index + 2, index + 6), 16));
+      index += 5;
+    } else if (next === 'x') {
+      output += String.fromCharCode(parseInt(raw.slice(index + 2, index + 4), 16));
+      index += 3;
+    } else {
+      output += escapes[next] ?? next;
+      index++;
     }
   }
   return output;
+};
+
+/** Model graphql kadang dikirim di beberapa script terpisah: netflix.reactContext.models.graphql = JSON.parse('...'). */
+const extractGraphqlModel = (html: string): JsonObject | null => {
+  const marker = "netflix.reactContext.models.graphql = JSON.parse('";
+  const merged: JsonObject = {};
+  let index = html.indexOf(marker);
+  while (index >= 0) {
+    let raw = '';
+    let cursor = index + marker.length;
+    for (; cursor < html.length; cursor++) {
+      const char = html[cursor];
+      if (char === BACKSLASH) {
+        raw += char + (html[cursor + 1] ?? '');
+        cursor++;
+        continue;
+      }
+      if (char === "'") break;
+      raw += char;
+    }
+    try {
+      Object.assign(merged, object(JSON.parse(decodeJsString(raw)).data));
+    } catch {
+      // Script ini bukan JSON yang valid; lanjut ke berikutnya.
+    }
+    index = html.indexOf(marker, cursor + 1);
+  }
+  return Object.keys(merged).length ? { data: merged } : null;
 };
 
 export interface NetflixSyncedAccount {
@@ -94,6 +153,36 @@ const parseLocalizedDate = (value: string): number => {
   return new Date(Number(match[3]), month, Number(match[1])).getTime();
 };
 
+export const readEscapedString = (source: string, marker: string): string | null => readValue(source, marker);
+export const findStringByKey = (node: unknown, name: string): string[] => findStrings(node, name);
+
+const readValue = (source: string, marker: string): string | null => {
+  const start = source.indexOf(marker);
+  if (start < 0) return null;
+  let raw = '';
+  for (let index = start + marker.length; index < source.length; index++) {
+    const char = source[index];
+    if (char === BACKSLASH) { raw += char + (source[index + 1] ?? ''); index++; continue; }
+    if (char === '"') break;
+    raw += char;
+  }
+  return decodeJsString(raw);
+};
+
+const findStrings = (node: unknown, name: string, out: string[] = []): string[] => {
+  if (Array.isArray(node)) {
+    node.forEach((value) => findStrings(value, name, out));
+    return out;
+  }
+  if (node && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      if (key === name && typeof value === 'string') out.push(value);
+      findStrings(value, name, out);
+    }
+  }
+  return out;
+};
+
 /** Memetakan HTML halaman /account/membership Netflix ke info langganan. */
 export function parseNetflixMembership(html: string): NetflixMembership {
   const context = extractReactContext(html);
@@ -115,7 +204,7 @@ export function parseNetflixAccount(html: string): NetflixSyncedAccount {
   const models = object(context.models);
   const userInfo = object(object(models.userInfo).data);
   const profilesModel = object(object(models.profilesModel).data);
-  const graphql = object(object(models.graphql).data);
+  const graphql = object(extractGraphqlModel(html)?.data ?? object(models.graphql).data);
   const profileEntries = array(object(profilesModel).profiles).map(object);
 
   const profiles: StreamProfile[] = profileEntries.map((profile) => ({
