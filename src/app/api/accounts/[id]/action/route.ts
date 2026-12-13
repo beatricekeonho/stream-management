@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { decryptCookie, encryptCookie } from '@/lib/crypto';
 import { createProvider } from '@/lib/providers';
 import { DisneyCookieService } from '@/lib/providers/disney';
+import { NetflixCookieService } from '@/lib/providers/netflix';
 import { getMockAccountsDB } from '@/lib/mock-db';
 import { isSupabaseConfigured, createAdminClient } from '@/lib/supabase/server';
 import { currentUser } from '@/lib/auth';
@@ -15,7 +16,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     const { id } = await params;
     const mockAccountsDB = getMockAccountsDB();
-    const body = z.object({action:z.enum(['KICK_DEVICE','KICK_UNTRUSTED','KICK_ALL','TRUST_ALL','TOGGLE_TRUST','UPDATE_PIN','UPDATE_NAME','UPDATE_AVATAR','TOGGLE_AUTOKICK','REQUEST_OTP','VERIFY_OTP','SYNC','UPDATE_SESSION','UPDATE_QUOTA','UPDATE_NOTES','ADD_PROFILE','UPDATE_STATUS']),deviceId:z.string().max(200).optional(),profileId:z.string().max(200).optional(),newPin:z.string().regex(/^\d{4}$/).optional(),profileName:z.string().trim().min(1).max(50).optional(),avatarId:z.string().max(200).optional(),avatarUrl:z.string().max(500).optional(),avatarKey:z.string().max(200).optional(),isKids:z.boolean().optional(),status:z.enum(['Aktif','Perlu tindakan','Expired']).optional(),passcode:z.string().regex(/^\d{4,6}$/).optional(),actionGrant:z.string().max(5000).optional(),session:z.string().min(3).max(100000).optional(),maxUsers:z.number().int().min(1).max(50).optional(),accountType:z.string().max(60).optional(),notes:z.string().max(5000).optional()}).parse(await req.json());
+    const body = z.object({action:z.enum(['KICK_DEVICE','KICK_UNTRUSTED','KICK_ALL','TRUST_ALL','TOGGLE_TRUST','UPDATE_PIN','UPDATE_NAME','UPDATE_AVATAR','TOGGLE_AUTOKICK','REQUEST_OTP','VERIFY_OTP','SYNC','UPDATE_SESSION','UPDATE_QUOTA','UPDATE_NOTES','ADD_PROFILE','UPDATE_STATUS','MFA_VERIFY']),deviceId:z.string().max(200).optional(),profileId:z.string().max(200).optional(),newPin:z.string().regex(/^\d{4}$/).optional(),profileName:z.string().trim().min(1).max(50).optional(),avatarId:z.string().max(200).optional(),avatarUrl:z.string().max(500).optional(),avatarKey:z.string().max(200).optional(),isKids:z.boolean().optional(),status:z.enum(['Aktif','Perlu tindakan','Expired']).optional(),passcode:z.string().regex(/^\d{4,6}$/).optional(),actionGrant:z.string().max(5000).optional(),session:z.string().min(3).max(100000).optional(),maxUsers:z.number().int().min(1).max(50).optional(),accountType:z.string().max(60).optional(),notes:z.string().max(5000).optional()}).parse(await req.json());
     const user=isSupabaseConfigured()?await currentUser():null;
     if(isSupabaseConfigured()&&!user)return NextResponse.json({error:'Unauthorized'},{status:401});
     const account = user ? await findAccount(user.id,id) : mockAccountsDB.find((a) => a.id === id);
@@ -135,6 +136,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         const profileRows = account.profiles.map((profile) => ({ account_id: id, id: profile.id, name: profile.name, avatar: profile.avatar || '', encrypted_pin: profile.pin || null, is_locked: Boolean(profile.isLocked), is_owner: Boolean(profile.isOwner), last_watched: profile.lastWatched || null, last_active: profile.lastActive || null }));
         if (profileRows.length) { const upsert = await createAdminClient().from('profiles').upsert(profileRows, { onConflict: 'account_id,id' }); if (upsert.error) throw upsert.error; }
       }
+    }
+
+    if (body.action === 'MFA_VERIFY') {
+      if (!(service instanceof NetflixCookieService) || service instanceof DisneyCookieService) return NextResponse.json({ error: 'MFA hanya didukung untuk Netflix' }, { status: 400 });
+      return NextResponse.json(await service.verifyMfa());
     }
 
     if (body.action === 'UPDATE_STATUS') {

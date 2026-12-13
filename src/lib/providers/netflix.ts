@@ -163,6 +163,28 @@ export class NetflixCookieService {
     return null;
   }
 
+  private async getMfaPage(): Promise<string | null> {
+    const response = await fetch(`${WEB_BASE}/mfa`, { headers: { ...this.getHeaders(), Accept: 'text/html' }, redirect: 'follow', cache: 'no-store' });
+    this.mergeSetCookies(response);
+    const html = await response.text();
+    return response.url.includes('/mfa') ? html : null;
+  }
+
+  /** Menjalankan verifikasi MFA saja (tanpa sync penuh). */
+  async verifyMfa(): Promise<{ verified: boolean; message: string }> {
+    try {
+      const html = await this.getMfaPage();
+      if (!html) return { verified: true, message: 'Sesi tidak memerlukan MFA.' };
+      await this.completeMfa(html);
+      this.persistUpdatedSession();
+      const again = await this.getMfaPage();
+      if (again) return { verified: false, message: 'Kode sudah dikirim, tapi MFA belum lepas. Tunggu beberapa menit lalu coba lagi.' };
+      return { verified: true, message: 'MFA berhasil diverifikasi.' };
+    } catch (error) {
+      return { verified: false, message: error instanceof Error ? error.message : 'MFA gagal dijalankan' };
+    }
+  }
+
   private persistUpdatedSession(): void {
     try {
       const original = JSON.parse(this.rawSession) as Record<string, unknown>;
