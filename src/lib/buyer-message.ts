@@ -13,10 +13,10 @@ export interface BuyerMessageInput {
 }
 
 export const durationDays = (duration: string): number => {
-  const match = duration.match(/(\d+)\s*(minggu|bulan|hari|week|weeks|month|months|day|days|w|m|d)/i);
+  const match = duration.match(/(\d+)\s*(minggu|bulan|hari|week|weeks|month|months|day|days|w|m|d)?/i);
   if (!match) return 7;
   const value = Number(match[1]);
-  const unit = match[2].toLowerCase();
+  const unit = (match[2] || 'd').toLowerCase();
   if (unit === 'minggu' || unit.startsWith('w')) return value * 7;
   if (unit === 'bulan' || unit.startsWith('m')) return value * 25;
   return value;

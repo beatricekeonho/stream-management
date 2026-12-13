@@ -100,7 +100,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
       duration: values.duration,
       expiresAt,
       accessCode: created.code,
-      accessUrl: window.location.host,
+      accessUrl: `${window.location.origin}/akses`,
       sellerUsername: values.seller,
     }));
     notify('Kode akses dibuat.');
