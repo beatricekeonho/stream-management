@@ -7,6 +7,12 @@ export interface OutlookSessionInput {
   apiKey: string;
 }
 
+export interface PendingMfa {
+  serverState: string;
+  serverScreenUpdate: string;
+  sentAt: number;
+}
+
 export interface SessionInput {
   cookies: string;
   token: string;
@@ -14,6 +20,7 @@ export interface SessionInput {
   gmailAppPassword: string;
   gmailEmail: string;
   outlook: OutlookSessionInput;
+  pendingMfa: PendingMfa | null;
 }
 
 const emptyOutlook = (): OutlookSessionInput => ({ email: '', appPassword: '', accessToken: '', clientId: '', refreshToken: '', apiKey: '' });
@@ -80,11 +87,15 @@ export function parseSessionInput(raw: string): SessionInput {
       const gmailEmail = typeof parsed.gmailEmail === 'string' ? parsed.gmailEmail.trim() : '';
       const outlook = parseOutlook(parsed.outlook);
       if (!outlook.apiKey && typeof parsed.outlookApiKey === 'string') outlook.apiKey = parsed.outlookApiKey.trim();
-      if (cookies || token || gmailAppPassword || outlook.appPassword || outlook.accessToken || outlook.apiKey) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, outlook };
+      const pendingSource = parsed.pendingMfa && typeof parsed.pendingMfa === 'object' && !Array.isArray(parsed.pendingMfa) ? parsed.pendingMfa as Record<string, unknown> : {};
+      const pendingMfa: PendingMfa | null = typeof pendingSource.serverState === 'string' && typeof pendingSource.serverScreenUpdate === 'string' && typeof pendingSource.sentAt === 'number'
+        ? { serverState: pendingSource.serverState, serverScreenUpdate: pendingSource.serverScreenUpdate, sentAt: pendingSource.sentAt }
+        : null;
+      if (cookies || token || gmailAppPassword || outlook.appPassword || outlook.accessToken || outlook.apiKey) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, outlook, pendingMfa };
       if (trimmed.startsWith('{')) throw new Error(`JSON sesi tidak punya field yang dikenal (ditemukan: ${Object.keys(parsed).slice(0, 8).join(', ') || 'kosong'})`);
     } else if (parseFailed && trimmed.startsWith('{')) {
       throw new Error('JSON sesi tidak valid (mungkin terpotong). Salin ulang seluruh nilai dari browser.');
     }
   }
-  return { cookies: trimmed, token: '', refreshToken: '', gmailAppPassword: '', gmailEmail: '', outlook: emptyOutlook() };
+  return { cookies: trimmed, token: '', refreshToken: '', gmailAppPassword: '', gmailEmail: '', outlook: emptyOutlook(), pendingMfa: null };
 }

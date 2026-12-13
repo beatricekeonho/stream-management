@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient, isSupabaseConfigured } from '@/lib/supabase/server';
-import { decryptCookie } from '@/lib/crypto';
+import { decryptCookie, encryptCookie } from '@/lib/crypto';
 import { createProvider } from '@/lib/providers';
 import { DisneyCookieService } from '@/lib/providers/disney';
+import { NetflixCookieService } from '@/lib/providers/netflix';
 import { parseSessionInput } from '@/lib/session-input';
 import { ServiceType, StreamDevice } from '@/types/stream';
 
@@ -16,6 +17,23 @@ export async function GET(request:Request){
  if(!process.env.CRON_SECRET||request.headers.get('authorization')!==`Bearer ${process.env.CRON_SECRET}`)return NextResponse.json({error:'Unauthorized'},{status:401});
  if(!isSupabaseConfigured())return NextResponse.json({error:'Supabase belum dikonfigurasi'},{status:503});
  const db=createAdminClient();
+ const mfaResults:Array<{accountId:string;verified:boolean;message:string}>=[];
+ const {data:sessionAccounts,error:sessionError}=await db.from('accounts').select('id,service,encrypted_cookies');
+ if(sessionError)throw sessionError;
+ for(const row of sessionAccounts||[]){
+  if(row.service!=='Netflix')continue;
+  try{
+   const payload=decryptCookie(row.encrypted_cookies);
+   if(!parseSessionInput(payload).pendingMfa)continue;
+   const provider=createProvider('Netflix',payload) as NetflixCookieService;
+   const result=await provider.completePendingMfa();
+   const updated=provider.getUpdatedSessionPayload();
+   if(updated){const saved=await db.from('accounts').update({encrypted_cookies:encryptCookie(updated)}).eq('id',row.id);if(saved.error)throw saved.error}
+   mfaResults.push({accountId:row.id,verified:result.verified,message:result.message});
+  }catch(error){
+   mfaResults.push({accountId:row.id,verified:false,message:String(error instanceof Error?error.message:error).slice(0,150)});
+  }
+ }
  const {data,error}=await db.from('accounts').select('id,owner_id,service,encrypted_cookies,devices(id,is_trusted,is_current_dashboard)').eq('auto_kick',true);
  if(error)throw error;
  const accounts=(data||[]) as unknown as MonitoredAccount[];
@@ -100,5 +118,5 @@ export async function GET(request:Request){
    results.push({accountId:account.id,status:'failed',discovered:0,kicked:0});
   }
  }
- return NextResponse.json({ok:failed===0,checkedAt:new Date().toISOString(),accounts:accounts.length,discovered,kicked,failed,expiredAccess,results});
+ return NextResponse.json({ok:failed===0,checkedAt:new Date().toISOString(),accounts:accounts.length,discovered,kicked,failed,expiredAccess,mfaResults,results});
 }

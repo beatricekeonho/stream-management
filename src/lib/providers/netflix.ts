@@ -1,6 +1,6 @@
 import { StreamDevice, StreamProfile } from '@/types/stream';
 import { normalizeCookieHeader } from '../crypto';
-import { parseSessionInput, OutlookSessionInput } from '../session-input';
+import { parseSessionInput, OutlookSessionInput, PendingMfa } from '../session-input';
 import { extractOtp } from '../imap-otp';
 import { fetchOutlookInbox } from '../outlook-reader';
 import { extractReactContext, findScreenStates, parseNetflixAccount, parseNetflixMembership, readEscapedString } from './netflix-parser';
@@ -48,6 +48,7 @@ export class NetflixCookieService {
   protected outlook: OutlookSessionInput;
   protected rawSession: string;
   protected updatedSessionPayload: string | null = null;
+  protected pendingMfa: PendingMfa | null;
 
   constructor(rawCookies: string) {
     const session = parseSessionInput(rawCookies);
@@ -58,6 +59,7 @@ export class NetflixCookieService {
     this.gmailAppPassword = session.gmailAppPassword;
     this.gmailEmail = session.gmailEmail;
     this.outlook = session.outlook;
+    this.pendingMfa = session.pendingMfa;
   }
 
   getUpdatedSessionPayload(): string | null {
@@ -132,7 +134,7 @@ export class NetflixCookieService {
   }
 
   private async completeMfa(html: string): Promise<void> {
-    const { email, appPassword, refreshToken, clientId, apiKey } = this.outlook;
+    const { apiKey } = this.outlook;
     if (!apiKey) throw new Error('MFA Netflix diperlukan. Isi outlookApiKey pada sesi akun, atau verifikasi manual di browser lalu tempel cookies baru.');
     const serverState = readEscapedString(html, '"serverState":"');
     const serverScreenUpdate = readEscapedString(html, 'requestScreenUpdate_serverScreenUpdate":"');
@@ -140,25 +142,56 @@ export class NetflixCookieService {
     const sendAt = Date.now();
     const sent = await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState, serverScreenUpdate, inputFields: [] });
     const sentStates = findScreenStates(sent);
-    const nextState = sentStates?.serverState ?? serverState;
-    const nextScreen = sentStates?.serverScreenUpdate ?? serverScreenUpdate;
-    const code = await this.waitForOutlookCode(sendAt - 5000, 60000);
-    if (!code) throw new Error('Kode MFA Netflix tidak ditemukan di Outlook');
-    await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState: nextState, serverScreenUpdate: nextScreen, inputFields: [{ name: 'challengeOtp', value: { stringValue: code } }] });
+    this.pendingMfa = { serverState: sentStates?.serverState ?? serverState, serverScreenUpdate: sentStates?.serverScreenUpdate ?? serverScreenUpdate, sentAt: sendAt };
+    this.persistUpdatedSession();
+    const code = await this.waitForOutlookCode(sendAt - 5000, 30000);
+    if (!code) throw new Error('Kode MFA belum masuk ke Outlook. Tunggu emailnya lalu klik Selesaikan MFA lagi.');
+    await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState: this.pendingMfa.serverState, serverScreenUpdate: this.pendingMfa.serverScreenUpdate, inputFields: [{ name: 'challengeOtp', value: { stringValue: code } }] });
+    this.pendingMfa = null;
+    this.persistUpdatedSession();
+  }
+
+  /** Melanjutkan MFA yang kodenya sudah terkirim: pakai OTP yang masuk, verifikasi, lalu simpan cookies. */
+  async completePendingMfa(): Promise<{ verified: boolean; message: string }> {
+    if (!this.pendingMfa) return { verified: false, message: 'Tidak ada MFA yang menunggu.' };
+    if (Date.now() - this.pendingMfa.sentAt > 20 * 60000) {
+      this.pendingMfa = null;
+      this.persistUpdatedSession();
+      return { verified: false, message: 'MFA kedaluwarsa. Klik Selesaikan MFA untuk memulai lagi.' };
+    }
+    try {
+      const code = await this.latestOutlookCode(this.pendingMfa.sentAt - 15000);
+      if (!code) return { verified: false, message: 'Kode OTP belum masuk ke Outlook.' };
+      await this.mfaScreen({ format: 'HTML', imageFormat: 'PNG', locale: 'id-DE', serverState: this.pendingMfa.serverState, serverScreenUpdate: this.pendingMfa.serverScreenUpdate, inputFields: [{ name: 'challengeOtp', value: { stringValue: code } }] });
+      const again = await this.getMfaPage();
+      this.pendingMfa = null;
+      this.persistUpdatedSession();
+      return again ? { verified: false, message: 'Verifikasi ditolak Netflix. Ulangi MFA.' } : { verified: true, message: 'MFA berhasil diverifikasi.' };
+    } catch (error) {
+      return { verified: false, message: error instanceof Error ? error.message : 'MFA gagal' };
+    }
+  }
+
+  private async latestOutlookCode(after: number): Promise<string | null> {
+    const { email, appPassword, refreshToken, clientId, apiKey } = this.outlook;
+    if (!apiKey) return null;
+    const inbox = await fetchOutlookInbox({ apiKey, credentials: [email, appPassword, refreshToken, clientId].join('|') });
+    for (const message of inbox.messages) {
+      if (!(message.fromEmail || '').toLowerCase().includes('netflix')) continue;
+      const received = message.date ? Date.parse(message.date) : 0;
+      if (received && received < after) continue;
+      const content = [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n');
+      const code = extractOtp(content, 6);
+      if (code) return code;
+    }
+    return null;
   }
 
   private async waitForOutlookCode(after: number, timeoutMs: number): Promise<string | null> {
-    const { email, appPassword, refreshToken, clientId, apiKey } = this.outlook;
     const deadline = Date.now() + timeoutMs;
     do {
-      const inbox = await fetchOutlookInbox({ apiKey, credentials: [email, appPassword, refreshToken, clientId].join('|') });
-      for (const message of inbox.messages) {
-        const received = message.date ? Date.parse(message.date) : 0;
-        if (received && received < after) continue;
-        const content = [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n');
-        const code = extractOtp(content, 6);
-        if (code) return code;
-      }
+      const code = await this.latestOutlookCode(after);
+      if (code) return code;
       await new Promise((resolve) => setTimeout(resolve, 5000));
     } while (Date.now() < deadline);
     return null;
@@ -176,10 +209,10 @@ export class NetflixCookieService {
     try {
       const html = await this.getMfaPage();
       if (!html) return { verified: true, message: 'Sesi tidak memerlukan MFA.' };
+      if (this.pendingMfa && Date.now() - this.pendingMfa.sentAt < 20 * 60000) return this.completePendingMfa();
       await this.completeMfa(html);
-      this.persistUpdatedSession();
       const again = await this.getMfaPage();
-      if (again) return { verified: false, message: 'Kode sudah dikirim, tapi MFA belum lepas. Tunggu beberapa menit lalu coba lagi.' };
+      if (again) return { verified: false, message: 'MFA belum lepas. Tunggu email OTP lalu klik Selesaikan MFA lagi.' };
       return { verified: true, message: 'MFA berhasil diverifikasi.' };
     } catch (error) {
       return { verified: false, message: error instanceof Error ? error.message : 'MFA gagal dijalankan' };
@@ -189,7 +222,10 @@ export class NetflixCookieService {
   private persistUpdatedSession(): void {
     try {
       const original = JSON.parse(this.rawSession) as Record<string, unknown>;
-      this.updatedSessionPayload = JSON.stringify({ ...original, cookies: this.cookieHeader });
+      const next: Record<string, unknown> = { ...original, cookies: this.cookieHeader };
+      if (this.pendingMfa) next.pendingMfa = this.pendingMfa;
+      else delete next.pendingMfa;
+      this.updatedSessionPayload = JSON.stringify(next);
     } catch {
       this.updatedSessionPayload = this.cookieHeader;
     }
