@@ -479,8 +479,7 @@ const syncNetflixFromBrowser = async (page) => {
   return { valid: true, email: synced.email, plan: membership.plan, daysLeft: membership.daysLeft, billingDate: membership.billingDate, paymentMethod: membership.paymentMethod, profiles: synced.profiles, devices: synced.devices };
 };
 
-const syncAccount = async (account, session, page) => {
-  if (!createProvider) {
+const syncAccount = async (account, session, page) => {  if (!createProvider) {
     if (!warnedMissingBuild) { warnedMissingBuild = true; log('sync data dilewati: worker-dist belum dibangun (npm run worker:build)'); }
     return;
   }
@@ -494,6 +493,57 @@ const syncAccount = async (account, session, page) => {
     log('data akun tersinkron', account.service, account.id.slice(0, 8), `(${synced.devices?.length || 0} perangkat, ${synced.profiles?.length || 0} profil)`);
   } catch (error) {
     log('sync data gagal', account.service, account.id.slice(0, 8), String(error).slice(0, 160));
+  }
+};
+
+const netflixGraphqlInBrowser = async (page, operationName, variables, persistedQuery) => {
+  const result = await page.evaluate(async ({ operationName, variables, persistedQuery }) => {
+    try {
+      const response = await fetch('/graphql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-netflix.context.operation-name': operationName },
+        body: JSON.stringify({ operationName, variables, extensions: { persistedQuery } }),
+      });
+      const json = await response.json().catch(() => null);
+      return { ok: response.ok, status: response.status, errors: json && Array.isArray(json.errors) ? json.errors.map((entry) => (entry && entry.message ? String(entry.message) : 'error')) : [] };
+    } catch (error) {
+      return { ok: false, status: 0, errors: [String(error)] };
+    }
+  }, { operationName, variables, persistedQuery });
+  if (result.errors.length) throw new Error(`Netflix GraphQL: ${result.errors[0].slice(0, 120)}`);
+  if (!result.ok) throw new Error(`Netflix GraphQL HTTP ${result.status}`);
+};
+
+const runPendingJobs = async (account, page) => {
+  const response = await rest(`worker_jobs?account_id=eq.${account.id}&status=eq.pending&order=created_at.asc`);
+  const jobs = await response.json();
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    // Klaim job supaya tidak dikerjakan dua proses.
+    const claim = await fetch(`${SUPABASE_URL}/rest/v1/worker_jobs?id=eq.${job.id}&status=eq.pending`, {
+      method: 'PATCH',
+      headers: { ...dbHeaders, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      body: JSON.stringify({ status: 'running', updated_at: new Date().toISOString() }),
+    });
+    const claimed = claim.ok ? await claim.json().catch(() => null) : null;
+    if (!Array.isArray(claimed) || !claimed.length) continue;
+    try {
+      const payload = typeof job.payload === 'string' ? JSON.parse(job.payload) : (job.payload || {});
+      let result;
+      if (job.action === 'SET_PIN' && account.service === 'Netflix') {
+        if (!/^\d{4}$/.test(payload.pin || '')) throw new Error('PIN harus 4 digit');
+        await page.goto('https://www.netflix.com/account/profiles', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+        await netflixGraphqlInBrowser(page, 'UpdateProfileAccessPin', { profileGuid: payload.profileId, profilePin: payload.pin, requirePinToCreateProfiles: false }, { id: 'd1528f2f-ed01-4dc1-b870-ee91bb2c3850', version: 102 });
+        await rest(`profiles?account_id=eq.${account.id}&id=eq.${payload.profileId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ encrypted_pin: payload.pin }) });
+        result = 'PIN diperbarui';
+      } else {
+        throw new Error(`Aksi ${job.action} tidak didukung untuk ${account.service}`);
+      }
+      await rest(`worker_jobs?id=eq.${job.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'done', result, updated_at: new Date().toISOString() }) });
+      log('job selesai', job.action, account.id.slice(0, 8), result);
+    } catch (error) {
+      await rest(`worker_jobs?id=eq.${job.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'error', result: String(error).slice(0, 300), updated_at: new Date().toISOString() }) }).catch(() => {});
+      log('job gagal', job.action, account.id.slice(0, 8), String(error).slice(0, 160));
+    }
   }
 };
 
@@ -537,6 +587,7 @@ const runOnce = async (browser) => {
         if (status === 'valid') {
           await syncCookies(context, session, account.service);
           await syncAccount(account, session, page);
+          await runPendingJobs(account, page);
           await saveSession(account, session, account.id);
           fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
         } else {

@@ -23,6 +23,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     if (!account) return NextResponse.json({ error: 'Akun tidak ditemukan' }, { status: 404 });
 
+    let queuedMessage = '';
     const rawCookies = decryptCookie(account.encryptedCookies);
     const service = createProvider(account.service, rawCookies);
 
@@ -178,11 +179,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     if (body.action === 'UPDATE_PIN') {
-      const accepted = await service.updateProfilePin(body.profileId!, body.newPin!);
-      if (!accepted) return NextResponse.json({ error: 'Provider menolak perubahan PIN' }, { status: 400 });
-      const prof = account.profiles.find((p) => p.id === body.profileId);
-      if (prof) prof.pin = body.newPin!;
-      if(user)await createAdminClient().from('profiles').update({encrypted_pin:body.newPin}).eq('account_id',id).eq('id',body.profileId!);
+      if (account.service === 'Netflix' && user) {
+        const queued = await createAdminClient().from('worker_jobs').insert({ account_id: id, action: 'SET_PIN', payload: { profileId: body.profileId, pin: body.newPin } });
+        if (queued.error) throw queued.error;
+        queuedMessage = 'PIN dititipkan ke worker di VPS — diproses maksimal 15 menit.';
+      } else {
+        const accepted = await service.updateProfilePin(body.profileId!, body.newPin!);
+        if (!accepted) return NextResponse.json({ error: 'Provider menolak perubahan PIN' }, { status: 400 });
+        const prof = account.profiles.find((p) => p.id === body.profileId);
+        if (prof) prof.pin = body.newPin!;
+        if(user)await createAdminClient().from('profiles').update({encrypted_pin:body.newPin}).eq('account_id',id).eq('id',body.profileId!);
+      }
     }
 
     if (body.action === 'UPDATE_NAME') {
@@ -208,8 +215,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       if (user) { const saved = await createAdminClient().from('accounts').update({ encrypted_cookies: encrypted }).eq('id', id).eq('owner_id', user.id); if (saved.error) throw saved.error; }
     }
 
-    if(user){await audit(user.id,id,body.action,'Aksi akun berhasil dijalankan');return NextResponse.json(await findAccount(user.id,id));}
-    return NextResponse.json(account);
+    if(user){await audit(user.id,id,body.action,'Aksi akun berhasil dijalankan');const fresh=await findAccount(user.id,id);return NextResponse.json(queuedMessage?{...fresh,message:queuedMessage}:fresh);}
+    return NextResponse.json(queuedMessage?{...account,message:queuedMessage}:account);
   } catch (err: unknown) {
     console.error('[POST /api/accounts/:id/action]', err);
     const message = err instanceof Error ? err.message : 'Aksi gagal dijalankan';
