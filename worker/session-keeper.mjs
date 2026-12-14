@@ -170,13 +170,16 @@ const fillOtp = async (page, code) => {
   const count = await inputs.count();
   if (count >= 4 && count <= 8) {
     for (let index = 0; index < Math.min(count, code.length); index++) await inputs.nth(index).fill(code[index]);
+    log('OTP: terisi di', Math.min(count, code.length), 'dari', count, 'kotak');
     return true;
   }
   const single = page.locator('input[name*="otp" i], input[autocomplete="one-time-code"]').first();
   if (await single.isVisible().catch(() => false)) {
     await single.fill(code);
+    log('OTP: terisi di 1 kotak');
     return true;
   }
+  log('OTP: kotak input tidak ditemukan');
   return false;
 };
 
@@ -269,6 +272,8 @@ const handleNetflix = async (page, credentials, session) => {
         if (await fillOtp(page, candidate.code)) {
           await submitOtp(page);
           if (!page.url().includes('/mfa')) { verified = true; break; }
+          const errorText = await page.locator('[role="alert"], [class*="error"]').first().innerText().catch(() => '');
+          log('Netflix: kode ditolak' + (errorText ? ' | pesan: ' + errorText.replace(/\s+/g, ' ').slice(0, 140) : ' | tanpa pesan error'));
         }
       }
     }
