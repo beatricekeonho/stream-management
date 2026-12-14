@@ -40,8 +40,10 @@ const log = (...args) => console.log(new Date().toISOString(), ...args);
 // Logika provider panel dikompilasi ke worker-dist (npm run worker:build).
 const require = createRequire(import.meta.url);
 let createProvider = null;
+let netflixParser = null;
 try {
   ({ createProvider } = require('../worker-dist/lib/providers/index.js'));
+  netflixParser = require('../worker-dist/lib/providers/netflix-parser.js');
 } catch {
   createProvider = null;
 }
@@ -465,7 +467,19 @@ const persistSync = async (account, synced) => {
   await Promise.all(jobs);
 };
 
-const syncAccount = async (account, session) => {
+// Netflix: baca halaman akun langsung dari browser yang sudah login (bebas MFA).
+const syncNetflixFromBrowser = async (page) => {
+  if (!netflixParser) throw new Error('Parser Netflix (worker-dist) belum dibangun');
+  await page.goto('https://www.netflix.com/manageaccountaccess', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const accountHtml = await page.content();
+  await page.goto('https://www.netflix.com/account/membership', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const membershipHtml = await page.content();
+  const synced = netflixParser.parseNetflixAccount(accountHtml);
+  const membership = netflixParser.parseNetflixMembership(membershipHtml);
+  return { valid: true, email: synced.email, plan: membership.plan, daysLeft: membership.daysLeft, billingDate: membership.billingDate, paymentMethod: membership.paymentMethod, profiles: synced.profiles, devices: synced.devices };
+};
+
+const syncAccount = async (account, session, page) => {
   if (!createProvider) {
     if (!warnedMissingBuild) { warnedMissingBuild = true; log('sync data dilewati: worker-dist belum dibangun (npm run worker:build)'); }
     return;
@@ -473,8 +487,9 @@ const syncAccount = async (account, session) => {
   const lastSync = account.last_sync ? Date.parse(account.last_sync) : 0;
   if (Number.isFinite(lastSync) && Date.now() - lastSync < Number(SYNC_INTERVAL_MS)) return;
   try {
-    const provider = createProvider(account.service, JSON.stringify(session));
-    const synced = await provider.validateAndSync();
+    const synced = account.service === 'Netflix' && page
+      ? await syncNetflixFromBrowser(page)
+      : await createProvider(account.service, JSON.stringify(session)).validateAndSync();
     await persistSync(account, synced);
     log('data akun tersinkron', account.service, account.id.slice(0, 8), `(${synced.devices?.length || 0} perangkat, ${synced.profiles?.length || 0} profil)`);
   } catch (error) {
@@ -521,9 +536,9 @@ const runOnce = async (browser) => {
             : 'skipped';
         if (status === 'valid') {
           await syncCookies(context, session, account.service);
+          await syncAccount(account, session, page);
           await saveSession(account, session, account.id);
           fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
-          await syncAccount(account, session);
         } else {
           log('sesi tidak disimpan (' + status + ')', account.service, account.id.slice(0, 8));
         }
