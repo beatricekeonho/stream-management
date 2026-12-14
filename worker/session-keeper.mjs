@@ -156,13 +156,25 @@ const detectOtpLength = async (page) => {
 };
 
 const submitOtp = async (page) => {
-  const submit = page.locator('form button[type="submit"]').first();
-  if (await submit.isVisible().catch(() => false)) {
-    await submit.click().catch(() => {});
-  } else {
-    await page.keyboard.press('Enter').catch(() => {});
+  const candidates = [
+    page.locator('form button[type="submit"]:not([disabled])').first(),
+    page.getByRole('button', { name: /^(verifikasi|verify|lanjutkan|continue|kirim|submit|masuk|sign in)$/i }).first(),
+    page.locator('button:not([disabled])').filter({ hasNotText: /kirim kode|send code|email/i }).last(),
+  ];
+  for (const candidate of candidates) {
+    if (await candidate.isVisible().catch(() => false)) {
+      const text = (await candidate.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 30);
+      log('OTP: klik tombol', JSON.stringify(text));
+      await candidate.click().catch(() => {});
+      await page.waitForTimeout(6000);
+      log('OTP: URL setelah submit', page.url().replace(/\?.*/, '').slice(0, 80));
+      return;
+    }
   }
+  log('OTP: tidak ada tombol, tekan Enter');
+  await page.keyboard.press('Enter').catch(() => {});
   await page.waitForTimeout(6000);
+  log('OTP: URL setelah submit', page.url().replace(/\?.*/, '').slice(0, 80));
 };
 
 const fillOtp = async (page, code) => {
@@ -175,6 +187,8 @@ const fillOtp = async (page, code) => {
   }
   const single = page.locator('input[name*="otp" i], input[autocomplete="one-time-code"]').first();
   if (await single.isVisible().catch(() => false)) {
+    const attributes = await single.evaluate((element) => ({ name: element.name, id: element.id, maxLength: element.maxLength, type: element.type })).catch(() => null);
+    log('OTP: input tunggal', JSON.stringify(attributes));
     await single.fill(code);
     log('OTP: terisi di 1 kotak');
     return true;
@@ -272,7 +286,7 @@ const handleNetflix = async (page, credentials, session) => {
         if (await fillOtp(page, candidate.code)) {
           await submitOtp(page);
           if (!page.url().includes('/mfa')) { verified = true; break; }
-          const errorText = await page.locator('[role="alert"], [class*="error"]').first().innerText().catch(() => '');
+          const errorText = await page.locator('[role="alert"], [class*="error"]').first().innerText({ timeout: 2000 }).catch(() => '');
           log('Netflix: kode ditolak' + (errorText ? ' | pesan: ' + errorText.replace(/\s+/g, ' ').slice(0, 140) : ' | tanpa pesan error'));
         }
       }
