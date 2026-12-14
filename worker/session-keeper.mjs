@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
@@ -22,6 +23,7 @@ const {
   OUTLOOK_READER_BASE_URL = 'https://outlookreader.my.id',
   POLL_INTERVAL_MS = String(15 * 60 * 1000),
   SESSION_DIR = '.worker-sessions',
+  SYNC_INTERVAL_MS = String(60 * 60 * 1000),
   CHROME_CHANNEL = '',
   HEADLESS = 'true',
 } = env;
@@ -34,6 +36,16 @@ const key = Buffer.from(COOKIE_ENCRYPTION_KEY, 'base64');
 const dbHeaders = { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const log = (...args) => console.log(new Date().toISOString(), ...args);
+
+// Logika provider panel dikompilasi ke worker-dist (npm run worker:build).
+const require = createRequire(import.meta.url);
+let createProvider = null;
+try {
+  ({ createProvider } = require('../worker-dist/lib/providers/index.js'));
+} catch {
+  createProvider = null;
+}
+let warnedMissingBuild = false;
 
 const decrypt = (payload) => {
   const [version, iv, tag, data] = payload.split('.');
@@ -399,8 +411,79 @@ const handleDisney = async (page, credentials, session) => {
   return 'valid';
 };
 
+const rest = async (resource, options = {}) => {
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/${resource}`, { ...options, headers: { ...dbHeaders, ...(options.headers || {}) } });
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new Error(`Supabase ${response.status}: ${text.slice(0, 120)}`);
+  }
+  return response;
+};
+
+const persistSync = async (account, synced) => {
+  const [oldDevicesResponse, oldProfilesResponse] = await Promise.all([
+    rest(`devices?account_id=eq.${account.id}&select=id,is_trusted,is_current_dashboard`),
+    rest(`profiles?account_id=eq.${account.id}&select=id,encrypted_pin`),
+  ]);
+  const oldDevices = await oldDevicesResponse.json();
+  const oldProfiles = await oldProfilesResponse.json();
+  const trustMap = new Map((Array.isArray(oldDevices) ? oldDevices : []).map((device) => [device.id, device]));
+  const pinMap = new Map((Array.isArray(oldProfiles) ? oldProfiles : []).map((profile) => [profile.id, profile]));
+
+  const patch = { last_sync: new Date().toISOString(), status: 'Aktif', updated_at: new Date().toISOString() };
+  if (synced.email) patch.email = synced.email;
+  if (synced.plan) patch.plan = synced.plan;
+  if (typeof synced.daysLeft === 'number') patch.days_left = synced.daysLeft;
+  if (synced.billingDate) patch.billing_date = synced.billingDate;
+  if (synced.paymentMethod) patch.payment_method = synced.paymentMethod;
+
+  const jobs = [rest(`accounts?id=eq.${account.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(patch) })];
+
+  const deviceRows = (synced.devices || []).map((device) => ({
+    account_id: account.id, id: device.id, name: device.name, type: device.type, last_active: device.lastActive,
+    profile_name: device.profileName || null, profile_id: device.profileId || null, last_watched: device.lastWatched || null,
+    location: device.location || null, session_started_at: device.sessionStartedAt || null,
+    is_trusted: Boolean(trustMap.get(device.id)?.is_trusted), is_current_dashboard: Boolean(trustMap.get(device.id)?.is_current_dashboard),
+  }));
+  if (deviceRows.length) jobs.push(rest('devices?on_conflict=account_id,id', { method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(deviceRows) }));
+
+  const profileRows = (synced.profiles || []).map((profile) => ({
+    account_id: account.id, id: profile.id, name: profile.name, avatar: profile.avatar || '',
+    encrypted_pin: pinMap.get(profile.id)?.encrypted_pin ?? profile.pin ?? null,
+    is_locked: Boolean(profile.isLocked), is_owner: Boolean(profile.isOwner),
+    last_watched: profile.lastWatched || null, last_active: profile.lastActive || null,
+  }));
+  if (profileRows.length) jobs.push(rest('profiles?on_conflict=account_id,id', { method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(profileRows) }));
+
+  const newDeviceIds = new Set(deviceRows.map((device) => device.id));
+  const removed = (Array.isArray(oldDevices) ? oldDevices : []).map((device) => device.id).filter((id) => !newDeviceIds.has(id));
+  if (deviceRows.length && removed.length) {
+    const filter = removed.map((id) => `"${String(id).replace(/"/g, '')}"`).join(',');
+    jobs.push(rest(`devices?account_id=eq.${account.id}&id=in.(${encodeURIComponent(filter)})`, { method: 'DELETE' }));
+  }
+
+  await Promise.all(jobs);
+};
+
+const syncAccount = async (account, session) => {
+  if (!createProvider) {
+    if (!warnedMissingBuild) { warnedMissingBuild = true; log('sync data dilewati: worker-dist belum dibangun (npm run worker:build)'); }
+    return;
+  }
+  const lastSync = account.last_sync ? Date.parse(account.last_sync) : 0;
+  if (Number.isFinite(lastSync) && Date.now() - lastSync < Number(SYNC_INTERVAL_MS)) return;
+  try {
+    const provider = createProvider(account.service, JSON.stringify(session));
+    const synced = await provider.validateAndSync();
+    await persistSync(account, synced);
+    log('data akun tersinkron', account.service, account.id.slice(0, 8), `(${synced.devices?.length || 0} perangkat, ${synced.profiles?.length || 0} profil)`);
+  } catch (error) {
+    log('sync data gagal', account.service, account.id.slice(0, 8), String(error).slice(0, 160));
+  }
+};
+
 const runOnce = async (browser) => {
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=id,service,encrypted_cookies,updated_at&order=updated_at.asc`, { headers: dbHeaders });
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=id,service,email,encrypted_cookies,updated_at,last_sync&order=updated_at.asc`, { headers: dbHeaders });
   const accounts = await response.json();
   for (const account of accounts) {
     try {
@@ -440,6 +523,7 @@ const runOnce = async (browser) => {
           await syncCookies(context, session, account.service);
           await saveSession(account, session, account.id);
           fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
+          await syncAccount(account, session);
         } else {
           log('sesi tidak disimpan (' + status + ')', account.service, account.id.slice(0, 8));
         }
