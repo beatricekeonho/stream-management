@@ -12,6 +12,8 @@ export default function RentalsPage() {
   const [rentals, setRentals] = useState<RentalCode[]>([]);
   const [filter, setFilter] = useState<Filter>('semua');
   const [extendDays, setExtendDays] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({ plan: '', duration: '', location: '', device: '', maxDevices: '', buyer: '' });
 
   const load = async () => {
     const [accountRes, accessRes] = await Promise.all([fetch('/api/accounts'), fetch('/api/access')]);
@@ -50,6 +52,18 @@ export default function RentalsPage() {
     const response = await fetch('/api/access', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, days }) });
     if (response.ok) load();
     else alert('Gagal memperpanjang sewa');
+  };
+
+  const startEdit = (rental: RentalCode) => {
+    setEditing(rental.id);
+    setEditForm({ plan: rental.plan || '', duration: rental.duration || '', location: rental.location || '', device: rental.device || '', maxDevices: rental.maxDevices ? String(rental.maxDevices) : '', buyer: rental.buyerUsername || '' });
+  };
+
+  const saveEdit = async (id: string) => {
+    const body: Record<string, unknown> = { id, plan: editForm.plan, duration: editForm.duration, location: editForm.location, device: editForm.device, buyerUsername: editForm.buyer };
+    if (editForm.maxDevices) body.maxDevices = Number(editForm.maxDevices);
+    const response = await fetch('/api/access', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (response.ok) { setEditing(null); load(); } else alert('Gagal menyimpan perubahan');
   };
 
   const badge = (expiresAt: string | null) => {
@@ -98,11 +112,21 @@ export default function RentalsPage() {
                   {['7', '14', '25', '30'].map((value) => <option key={value} value={value}>{value} hari</option>)}
                 </select>
                 <button onClick={() => extend(rental.id)} className="rounded-full bg-[#1F191A] px-3 py-1.5 text-[11px] font-semibold text-white">Perpanjang</button>
+                <button onClick={() => (editing === rental.id ? setEditing(null) : startEdit(rental))} className="rounded-full border border-[#1F191A] px-3 py-1.5 text-[11px] font-semibold">{editing === rental.id ? 'Tutup' : 'Edit'}</button>
                 <button onClick={() => cancel(rental.id)} className="rounded-full border border-[#6B1D1D] px-3 py-1.5 text-[11px] font-semibold text-[#6B1D1D]">Batalkan</button>
               </div>
             </div>
             <p className="mt-2 text-[11px] text-[#7D6E70]">{[rental.plan, rental.duration, rental.maxDevices ? `${rental.maxDevices} device` : '', rental.location, rental.device].filter(Boolean).join(' · ') || '—'}</p>
             <p className="mt-1 text-[11px] text-[#7D6E70]">Mulai {formatRentalDate(rental.startedAt || rental.createdAt)}{rental.expiresAt ? <> · berakhir {formatRentalDate(rental.expiresAt)} · sisa {days !== null && days > 0 ? `${days} hari` : 'habis'}</> : ''}</p>
+            {editing === rental.id && <div className="mt-3 grid gap-2 rounded-xl bg-[#F8F4F1] p-3 sm:grid-cols-3">
+              <input value={editForm.buyer} onChange={(event) => setEditForm({ ...editForm, buyer: event.target.value })} placeholder="Username buyer" className="rounded-lg bg-white px-3 py-2 text-xs outline-none" />
+              <input value={editForm.plan} onChange={(event) => setEditForm({ ...editForm, plan: event.target.value })} placeholder="Plan (6u)" className="rounded-lg bg-white px-3 py-2 text-xs outline-none" />
+              <input value={editForm.duration} onChange={(event) => setEditForm({ ...editForm, duration: event.target.value })} placeholder="Durasi (1b)" className="rounded-lg bg-white px-3 py-2 text-xs outline-none" />
+              <input value={editForm.location} onChange={(event) => setEditForm({ ...editForm, location: event.target.value })} placeholder="Lokasi" className="rounded-lg bg-white px-3 py-2 text-xs outline-none" />
+              <input value={editForm.device} onChange={(event) => setEditForm({ ...editForm, device: event.target.value })} placeholder="Device" className="rounded-lg bg-white px-3 py-2 text-xs outline-none" />
+              <input type="number" min={1} max={10} value={editForm.maxDevices} onChange={(event) => setEditForm({ ...editForm, maxDevices: event.target.value })} placeholder="Batas device" className="rounded-lg bg-white px-3 py-2 text-xs outline-none" />
+              <div className="flex gap-2 sm:col-span-3"><button onClick={() => saveEdit(rental.id)} className="rounded-full bg-[#1F191A] px-4 py-2 text-[11px] font-semibold text-white">Simpan perubahan</button><button onClick={() => setEditing(null)} className="rounded-full border border-[#D6C9C2] px-4 py-2 text-[11px] font-semibold">Batal</button></div>
+            </div>}
             {barUsed !== null && <div className="mt-3 h-1.5 rounded-full bg-[#F0E9E5]"><div className={`h-full rounded-full ${days !== null && days <= 3 ? 'bg-[#8A5A12]' : 'bg-[#47624A]'}`} style={{ width: `${barUsed}%` }} /></div>}
           </div>;
         })}

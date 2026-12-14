@@ -36,6 +36,8 @@ export default function DashboardPage(){
      <div className="grid content-end grid-cols-3 border-y border-[#D6C9C2] xl:border-y-0 xl:border-l">{[[accounts.length,'Akun'],[devices,'Perangkat'],[attention,'Perlu dicek']].map(([value,label],i)=><div key={label} className={`py-6 text-center xl:py-8 ${i?'border-l border-[#D6C9C2]':''}`}><p className="tabular text-3xl font-semibold md:text-5xl">{value}</p><p className="mt-2 text-[10px] font-bold uppercase tracking-[.15em] text-[#7D6E70]">{label}</p></div>)}</div>
     </section>
 
+    {attention>0&&<div className="mt-8 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-[#E1C5C0] bg-[#F9ECEA] px-5 py-4 text-sm"><span className="font-semibold text-[#991B1B]">{attention} akun perlu dicek</span><span className="text-[#7D6E70]">{accounts.filter(a=>a.status!=='Aktif').map(a=>a.name).join(' · ')}</span></div>}
+
     <section className="mt-8 rounded-[22px] border border-[#E2D9D4] bg-white p-5 md:p-6">
      <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.18em] text-[#7D6E70]">Monitoring sewa</p><h2 className="mt-1 text-xl font-semibold">{activeRentals.length} sewa aktif</h2></div><Link href="/sewa" className="flex items-center gap-2 rounded-full border border-[#D6C9C2] px-4 py-2 text-xs font-semibold">Lihat semua<ArrowRight className="h-3.5 w-3.5"/></Link></div>
      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">

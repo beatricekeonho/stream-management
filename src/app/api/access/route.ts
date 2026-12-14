@@ -95,14 +95,20 @@ export async function PUT(request:Request){
 }
 
 export async function PATCH(request:Request){
- const {id,days}=z.object({id:z.string().min(1),days:z.number().int().min(1).max(365)}).parse(await request.json());
+ const body=z.object({id:z.string().min(1),days:z.number().int().min(1).max(365).optional(),plan:z.string().max(20).optional(),duration:z.string().max(20).optional(),location:z.string().max(60).optional(),device:z.string().max(60).optional(),maxDevices:z.number().int().min(1).max(10).optional(),buyerUsername:z.string().max(60).optional()}).parse(await request.json());
+ const {id}=body;
  if(!isSupabaseConfigured()){
   if(process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Layanan akses belum dikonfigurasi'},{status:503});
   const entry=mockAccessCodes().find((code)=>code.id===id&&code.active);
   if(!entry)return NextResponse.json({error:'Sewa tidak ditemukan atau sudah tidak aktif'},{status:404});
-  const base=entry.expiresAt&&new Date(entry.expiresAt)>new Date()?new Date(entry.expiresAt):new Date();
-  entry.expiresAt=new Date(base.getTime()+days*86400000).toISOString();
-  return NextResponse.json({expiresAt:entry.expiresAt});
+  if(body.plan!==undefined)entry.plan=body.plan||undefined;
+  if(body.duration!==undefined)entry.duration=body.duration||undefined;
+  if(body.location!==undefined)entry.location=body.location||undefined;
+  if(body.device!==undefined)entry.device=body.device||undefined;
+  if(body.maxDevices!==undefined)entry.maxDevices=body.maxDevices;
+  if(body.buyerUsername!==undefined)entry.buyerUsername=body.buyerUsername||undefined;
+  if(body.days){const base=entry.expiresAt&&new Date(entry.expiresAt)>new Date()?new Date(entry.expiresAt):new Date();entry.expiresAt=new Date(base.getTime()+body.days*86400000).toISOString()}
+  return NextResponse.json({expiresAt:entry.expiresAt,updated:true});
  }
  const user=await currentUser();if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
  const db=createAdminClient();
@@ -110,11 +116,18 @@ export async function PATCH(request:Request){
  if(!code||!code.active)return NextResponse.json({error:'Sewa tidak ditemukan atau sudah tidak aktif'},{status:404});
  const {data:account}=await db.from('accounts').select('id').eq('id',code.account_id).eq('owner_id',user.id).maybeSingle();
  if(!account)return NextResponse.json({error:'Sewa tidak ditemukan'},{status:404});
- const base=code.expires_at&&new Date(code.expires_at)>new Date()?new Date(code.expires_at):new Date();
- const expiresAt=new Date(base.getTime()+days*86400000).toISOString();
- const {error}=await db.from('access_codes').update({expires_at:expiresAt}).eq('id',id);
+ const patch:Record<string,unknown>={};
+ if(body.plan!==undefined)patch.plan=body.plan||null;
+ if(body.duration!==undefined)patch.duration=body.duration||null;
+ if(body.location!==undefined)patch.location=body.location||null;
+ if(body.device!==undefined)patch.device=body.device||null;
+ if(body.maxDevices!==undefined)patch.max_devices=body.maxDevices;
+ if(body.buyerUsername!==undefined)patch.buyer_username=body.buyerUsername||null;
+ if(body.days){const base=code.expires_at&&new Date(code.expires_at)>new Date()?new Date(code.expires_at):new Date();patch.expires_at=new Date(base.getTime()+body.days*86400000).toISOString()}
+ if(!Object.keys(patch).length)return NextResponse.json({error:'Tidak ada perubahan'},{status:400});
+ const {error}=await db.from('access_codes').update(patch).eq('id',id);
  if(error)throw error;
- return NextResponse.json({expiresAt});
+ return NextResponse.json({updated:true,expiresAt:patch.expires_at||code.expires_at});
 }
 
 export async function DELETE(request:Request){ const {id}=z.object({id:z.string().min(1)}).parse(await request.json());
