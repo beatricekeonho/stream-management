@@ -479,20 +479,94 @@ const syncNetflixFromBrowser = async (page) => {
   return { valid: true, email: synced.email, plan: membership.plan, daysLeft: membership.daysLeft, billingDate: membership.billingDate, paymentMethod: membership.paymentMethod, profiles: synced.profiles, devices: synced.devices };
 };
 
-const syncAccount = async (account, session, page) => {  if (!createProvider) {
+const syncAccount = async (account, session, page) => {
+  if (!createProvider) {
     if (!warnedMissingBuild) { warnedMissingBuild = true; log('sync data dilewati: worker-dist belum dibangun (npm run worker:build)'); }
-    return;
+    return null;
   }
   const lastSync = account.last_sync ? Date.parse(account.last_sync) : 0;
-  if (Number.isFinite(lastSync) && Date.now() - lastSync < Number(SYNC_INTERVAL_MS)) return;
+  if (Number.isFinite(lastSync) && Date.now() - lastSync < Number(SYNC_INTERVAL_MS)) return null;
   try {
     const synced = account.service === 'Netflix' && page
       ? await syncNetflixFromBrowser(page)
       : await createProvider(account.service, JSON.stringify(session)).validateAndSync();
     await persistSync(account, synced);
     log('data akun tersinkron', account.service, account.id.slice(0, 8), `(${synced.devices?.length || 0} perangkat, ${synced.profiles?.length || 0} profil)`);
+    return synced;
   } catch (error) {
     log('sync data gagal', account.service, account.id.slice(0, 8), String(error).slice(0, 160));
+    return null;
+  }
+};
+
+const autoKick = async (account, session, synced, page) => {
+  if (!account.auto_kick || !createProvider) return;
+  try {
+    const now = encodeURIComponent(new Date().toISOString());
+    const [devicesRes, activeRes, expiredRes] = await Promise.all([
+      rest(`devices?account_id=eq.${account.id}&select=id,profile_id,is_trusted,is_current_dashboard`),
+      rest(`access_codes?account_id=eq.${account.id}&active=eq.true&or=(expires_at.is.null,expires_at.gt.${now})&select=id,profile_id,max_devices`),
+      rest(`access_codes?account_id=eq.${account.id}&active=eq.true&expires_at=lt.${now}&select=id,profile_id`),
+    ]);
+    const storedDevices = await devicesRes.json();
+    const activeCodes = await activeRes.json();
+    const expiredCodes = await expiredRes.json();
+    const stored = Array.isArray(storedDevices) ? storedDevices : [];
+    const live = Array.isArray(synced?.devices) && synced.devices.length
+      ? synced.devices
+      : stored.map((device) => ({ id: device.id, profileId: device.profile_id || undefined }));
+    const trustedIds = new Set(stored.filter((device) => device.is_trusted).map((device) => device.id));
+    const currentIds = new Set(stored.filter((device) => device.is_current_dashboard).map((device) => device.id));
+    const sharedProfileIds = new Set((Array.isArray(activeCodes) ? activeCodes : []).map((code) => code.profile_id));
+    const unknown = live.filter((device) => !trustedIds.has(device.id) && !currentIds.has(device.id) && !(device.profileId && sharedProfileIds.has(device.profileId)));
+    const expiredProfileIds = new Set((Array.isArray(expiredCodes) ? expiredCodes : []).map((code) => code.profile_id));
+    const expiryDevices = live.filter((device) => device.profileId && expiredProfileIds.has(device.profileId));
+    const limitsByProfile = new Map();
+    for (const code of (Array.isArray(activeCodes) ? activeCodes : [])) limitsByProfile.set(code.profile_id, (limitsByProfile.get(code.profile_id) || 0) + (code.max_devices || 1));
+    const overLimit = [];
+    for (const [profileId, limit] of limitsByProfile) {
+      const profileDevices = live.filter((device) => device.profileId === profileId).sort((a, b) => new Date(a.sessionStartedAt || 0).getTime() - new Date(b.sessionStartedAt || 0).getTime());
+      if (profileDevices.length > limit) overLimit.push(...profileDevices.slice(limit));
+    }
+    const targets = [...new Map([...unknown, ...expiryDevices, ...overLimit].map((device) => [device.id, device])).values()];
+    let kicked = 0;
+    if (targets.length && account.service === 'Netflix') {
+      for (const device of targets) {
+        try {
+          await netflixGraphqlInBrowser(page, 'SignOutDevice', { esn: device.id }, { id: '9deb6006-22b3-4362-9fb2-9ed88ba30869', version: 102 });
+          await rest(`devices?account_id=eq.${account.id}&id=eq.${encodeURIComponent(device.id)}`, { method: 'DELETE' });
+          kicked++;
+        } catch (error) {
+          log('kick gagal', account.service, account.id.slice(0, 8), String(error).slice(0, 100));
+        }
+      }
+    } else if (targets.length && account.service === 'Disney+') {
+      const gmailAppPassword = String(session.gmailAppPassword || '').replace(/\s+/g, '');
+      if (!gmailAppPassword) {
+        log('auto-kick Disney dilewati: gmailAppPassword belum diisi', account.id.slice(0, 8));
+      } else {
+        const provider = createProvider('Disney+', JSON.stringify(session));
+        await provider.requestKickOtp();
+        const grant = await provider.autoVerifyOtp(gmailAppPassword);
+        for (const device of targets) {
+          try {
+            const ok = await provider.kickDevice(device.id, grant || undefined);
+            if (ok) { await rest(`devices?account_id=eq.${account.id}&id=eq.${encodeURIComponent(device.id)}`, { method: 'DELETE' }); kicked++; }
+          } catch (error) {
+            log('kick gagal', account.service, account.id.slice(0, 8), String(error).slice(0, 100));
+          }
+        }
+      }
+    }
+    if (Array.isArray(expiredCodes) && expiredCodes.length) {
+      const filter = expiredCodes.map((code) => `"${code.id}"`).join(',');
+      await rest(`access_codes?id=in.(${encodeURIComponent(filter)})`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ active: false }) });
+    }
+    const detail = `${unknown.length ? `${unknown.length} perangkat asing ditemukan; ${kicked} berhasil dikeluarkan` : `${live.length} perangkat diperiksa; tidak ada perangkat asing`}${expiredCodes?.length ? `; ${expiredCodes.length} akses kedaluwarsa dinonaktifkan` : ''}`;
+    await rest('audit_logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ owner_id: account.owner_id, account_id: account.id, action: 'Monitoring perangkat', detail }) });
+    log('auto-kick', account.service, account.id.slice(0, 8), detail);
+  } catch (error) {
+    log('auto-kick gagal', account.service, account.id.slice(0, 8), String(error).slice(0, 160));
   }
 };
 
@@ -548,7 +622,7 @@ const runPendingJobs = async (account, page) => {
 };
 
 const runOnce = async (browser) => {
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=id,service,email,encrypted_cookies,updated_at,last_sync&order=updated_at.asc`, { headers: dbHeaders });
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=id,service,email,encrypted_cookies,updated_at,last_sync,auto_kick,owner_id&order=updated_at.asc`, { headers: dbHeaders });
   const accounts = await response.json();
   for (const account of accounts) {
     try {
@@ -586,8 +660,9 @@ const runOnce = async (browser) => {
             : 'skipped';
         if (status === 'valid') {
           await syncCookies(context, session, account.service);
-          await syncAccount(account, session, page);
+          const synced = await syncAccount(account, session, page);
           await runPendingJobs(account, page);
+          await autoKick(account, session, synced, page);
           await saveSession(account, session, account.id);
           fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
         } else {
