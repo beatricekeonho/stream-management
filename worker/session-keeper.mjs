@@ -11,6 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { chromium } from 'playwright-core';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
 
 const env = process.env;
 const {
@@ -136,6 +138,46 @@ const sanitizeEmail = (value) => String(value || '')
   .replace(/&amp;/g, '&')
   .replace(/&#\d+;/g, ' ')
   .replace(/\s+/g, ' ');
+
+const readGmailOtp = async ({ email, appPassword, after, digits = 6, timeoutMs = 90000, pollMs = 8000 }) => {
+  if (!email || !appPassword) return null;
+  const client = new ImapFlow({ host: 'imap.gmail.com', port: 993, secure: true, auth: { user: email, pass: appPassword }, logger: false });
+  await client.connect();
+  try {
+    const deadline = Date.now() + timeoutMs;
+    do {
+      for (const folder of ['INBOX', '[Gmail]/Spam']) {
+        let lock;
+        try {
+          lock = await client.getMailboxLock(folder);
+        } catch {
+          continue;
+        }
+        try {
+          const uids = (await client.search({ all: true }, { uid: true })) || [];
+          for (const uid of uids.reverse().slice(0, 12)) {
+            for await (const message of client.fetch([uid], { envelope: true, internalDate: true, source: true }, { uid: true })) {
+              if (!message.source) continue;
+              const received = message.internalDate instanceof Date ? message.internalDate.getTime() : 0;
+              if (received && received < after - 15000) continue;
+              const parsed = await simpleParser(message.source);
+              const html = typeof parsed.html === 'string' ? parsed.html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ') : '';
+              const content = [parsed.subject, parsed.text || html].filter(Boolean).join('\n');
+              const code = extractCode(content, digits);
+              if (code) return code;
+            }
+          }
+        } finally {
+          lock.release();
+        }
+      }
+      await sleep(pollMs);
+    } while (Date.now() < deadline);
+    return null;
+  } finally {
+    await client.logout().catch(() => {});
+  }
+};
 
 const extractCode = (content, digits) => {
   const length = Math.max(4, Math.min(8, digits));
@@ -339,7 +381,9 @@ const handleDisney = async (page, credentials, session) => {
   const otpInput = page.locator('input[inputmode="numeric"], input[autocomplete="one-time-code"]').first();
   if (await otpInput.isVisible().catch(() => false)) {
     log('Disney: OTP diperlukan');
-    const code = await readOtp(session.outlookApiKey, parseOutlook(session.outlook));
+    const code = session.gmailEmail && session.gmailAppPassword
+      ? await readGmailOtp({ email: session.gmailEmail, appPassword: String(session.gmailAppPassword).replace(/\s+/g, ''), after: Date.now() - 120000 })
+      : await readOtp(session.outlookApiKey, parseOutlook(session.outlook));
     if (code && (await fillOtp(page, code))) {
       await page.getByRole('button', { name: /continue|lanjutkan|verify|kirim/i }).first().click().catch(() => {});
       await page.waitForTimeout(3000);
