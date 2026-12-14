@@ -237,7 +237,6 @@ const handleNetflix = async (page, credentials, session) => {
     const tried = new Set();
     const expectedDigits = await detectOtpLength(page);
     if (expectedDigits) log('Netflix: form OTP meminta', expectedDigits, 'digit');
-    const preferredLengths = expectedDigits ? [expectedDigits, expectedDigits === 6 ? 4 : 6] : [4, 6];
     let verified = false;
     let waitingLogged = false;
     while (!verified && tried.size < 3 && Date.now() - startedAt < 180000 && page.url().includes('/mfa')) {
@@ -249,7 +248,12 @@ const handleNetflix = async (page, credentials, session) => {
         const date = message.date ? Date.parse(message.date) : NaN;
         // Hanya email yang masuk setelah tombol "kirim kode" diklik; kode lama sudah basi.
         if (Number.isFinite(date) && date < startedAt) continue;
-        for (const digits of preferredLengths) {
+        const lengths = /verifikasi|verification/i.test(subject)
+          ? [6]
+          : /masuk|sign[- ]?in|login/i.test(subject)
+            ? [4]
+            : expectedDigits ? [expectedDigits, expectedDigits === 6 ? 4 : 6] : [6, 4];
+        for (const digits of lengths) {
           const code = extractCode(content, digits);
           if (code && !tried.has(code) && !candidates.some((candidate) => candidate.code === code)) candidates.push({ code, digits });
         }
