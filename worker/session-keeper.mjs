@@ -274,8 +274,10 @@ const syncCookies = async (context, session, service) => {
     if (token) {
       try {
         const parsed = JSON.parse(token);
-        session.access_token = parsed.access_token;
-        session.refresh_token = parsed.refresh_token;
+        for (const [field, value] of Object.entries(parsed)) {
+          if (field === 'gmailEmail' || field === 'gmailAppPassword') continue;
+          session[field] = value;
+        }
       } catch {}
     }
   }
@@ -404,7 +406,13 @@ const runOnce = async (browser) => {
     try {
       const session = parseSessionPayload(decrypt(account.encrypted_cookies));
       const credentials = parseCredentials(session.credentials);
-      if ((!credentials.email || !credentials.password) && !session.cookies) {
+      const disneyToken = account.service === 'Disney+'
+        ? (() => {
+            const { gmailEmail, gmailAppPassword, credentials: _credentials, outlook, outlookApiKey, cookies, updatedAt, ...rest } = session;
+            return rest.access_token ? rest : null;
+          })()
+        : null;
+      if ((!credentials.email || !credentials.password) && !session.cookies && !disneyToken) {
         log('lewati (tanpa kredensial login & cookies)', account.service, account.id.slice(0, 8));
         continue;
       }
@@ -415,6 +423,11 @@ const runOnce = async (browser) => {
       if (session.cookies) {
         const domain = account.service === 'Netflix' ? '.netflix.com' : '.disneyplus.com';
         await context.addCookies(cookieEntries(session.cookies, domain)).catch(() => {});
+      }
+      if (disneyToken) {
+        await context.addInitScript(([key, value]) => {
+          try { window.localStorage.setItem(key, value); } catch {}
+        }, ['DTCI-DISNEYPLUS.WEB-PROD.token', JSON.stringify(disneyToken)]);
       }
       const page = await context.newPage();
       try {
