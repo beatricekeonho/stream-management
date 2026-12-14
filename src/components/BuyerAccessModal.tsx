@@ -109,7 +109,6 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
 
   const applyQuick = async () => {
     const parsed = parseBuyerText(quickInput);
-    if (/tanggal|purchase date/i.test(quickInput) && !parsed.purchaseDate) return notify('Format tanggal pembelian tidak dikenali. Gunakan mis. 12/12/26, 2026-12-12, atau 12 Des 2026.');
     const serviceMatch: ServiceType | undefined = parsed.plan ? (/disney/i.test(parsed.plan) ? 'Disney+' : /netflix/i.test(parsed.plan) ? 'Netflix' : undefined) : undefined;
     const activeService = fixedProfileId ? service : serviceMatch ?? service;
     if (serviceMatch && !fixedProfileId) chooseService(serviceMatch);
@@ -124,6 +123,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
       type: parsed.plan ? defaultTypeText(activeService, parsed.plan, 0) : form.type,
     };
     setForm(merged);
+    if (/tanggal|purchase date/i.test(quickInput) && !parsed.purchaseDate) return notify('Format tanggal pembelian tidak dikenali. Gunakan mis. 12/12/26, 2026-12-12, atau 12 Des 2026.');
     await generate(merged, activeService);
   };
 

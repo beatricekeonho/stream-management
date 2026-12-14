@@ -42,7 +42,7 @@ const monthMap: Record<string, number> = {
 };
 
 const toDateTimeLocal = (value: string): string | undefined => {
-  const text = value.trim().toLowerCase();
+  const text = value.normalize('NFKC').trim().toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s*([/.-])\s*/g, '$1');
   const now = new Date();
   let day = 0;
   let month = 0;
