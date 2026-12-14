@@ -65,7 +65,7 @@ const parseOutlook = (value: unknown): OutlookSessionInput => {
  * Menerima header cookies mentah, array JSON cookies, atau objek
  * { "cookies"/"cookie": "...", "token"/"access_token": "...", "refresh_token": "...", "gmailAppPassword": "...", "gmailEmail": "..." }.
  */
-const parseLooseJson = (text: string): Record<string, unknown> | null => {
+export const parseLooseSessionJson = (text: string): Record<string, unknown> | null => {
   const attempts = [text, text + '}', text + '}}', text + '}}}', text + '"', text + '"}', text + '"}}', text + '"}}}'];
   for (const attempt of attempts) {
     try {
@@ -81,7 +81,7 @@ export function parseSessionInput(raw: string): SessionInput {
   const jsonStart = trimmed.indexOf('{');
   const jsonEnd = trimmed.lastIndexOf('}');
   if (jsonStart >= 0) {
-    const parsed = parseLooseJson(jsonEnd > jsonStart ? trimmed.slice(jsonStart, jsonEnd + 1) : trimmed.slice(jsonStart)) ?? parseLooseJson(trimmed.slice(jsonStart));
+    const parsed = parseLooseSessionJson(jsonEnd > jsonStart ? trimmed.slice(jsonStart, jsonEnd + 1) : trimmed.slice(jsonStart)) ?? parseLooseSessionJson(trimmed.slice(jsonStart));
     if (parsed) {
       const source = parsed.cookies ?? parsed.cookie;
       const cookies = typeof source === 'string' ? source : Array.isArray(source) ? JSON.stringify(source) : '';

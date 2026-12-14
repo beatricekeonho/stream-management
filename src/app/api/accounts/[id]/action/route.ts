@@ -7,7 +7,7 @@ import { getMockAccountsDB } from '@/lib/mock-db';
 import { isSupabaseConfigured, createAdminClient } from '@/lib/supabase/server';
 import { currentUser } from '@/lib/auth';
 import { audit, findAccount } from '@/lib/repository';
-import { parseSessionInput } from '@/lib/session-input';
+import { parseLooseSessionJson, parseSessionInput } from '@/lib/session-input';
 import { z } from 'zod';
 
 export const maxDuration = 60;
@@ -86,15 +86,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       let sessionPayload = body.session;
       if (body.action === 'UPDATE_SESSION' && body.session) {
         // Merge dengan sesi lama supaya menempel sebagian field (mis. credentials) tidak menghapus cookies/token.
-        try {
-          const existing = JSON.parse(rawCookies) as Record<string, unknown>;
-          const incoming = JSON.parse(body.session) as Record<string, unknown>;
-          if (existing && typeof existing === 'object' && !Array.isArray(existing) && incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+        const incoming = parseLooseSessionJson(body.session);
+        if (incoming) {
+          const existingRaw = rawCookies.trim();
+          let existing: Record<string, unknown> | null = null;
+          if (existingRaw.startsWith('{')) existing = parseLooseSessionJson(existingRaw);
+          else if (existingRaw) existing = { cookies: existingRaw };
+          if (existing) {
             const merged = { ...existing, ...incoming };
             delete merged.pendingMfa;
             sessionPayload = JSON.stringify(merged);
           }
-        } catch {}
+        }
       }
       const encryptedSession = body.action === 'UPDATE_SESSION' ? encryptCookie(sessionPayload!) : null;
       if (encryptedSession) {
