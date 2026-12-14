@@ -11,6 +11,7 @@ export default function RentalsPage() {
   const [accounts, setAccounts] = useState<StreamAccount[]>([]);
   const [rentals, setRentals] = useState<RentalCode[]>([]);
   const [filter, setFilter] = useState<Filter>('semua');
+  const [extendDays, setExtendDays] = useState<Record<string, string>>({});
 
   const load = async () => {
     const [accountRes, accessRes] = await Promise.all([fetch('/api/accounts'), fetch('/api/access')]);
@@ -41,6 +42,14 @@ export default function RentalsPage() {
     if (!confirm('Batalkan sewa ini?')) return;
     const response = await fetch('/api/access', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
     if (response.ok) load();
+  };
+
+  const extend = async (id: string) => {
+    const days = Number(extendDays[id] || 25);
+    if (!confirm(`Perpanjang sewa ${days} hari?`)) return;
+    const response = await fetch('/api/access', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, days }) });
+    if (response.ok) load();
+    else alert('Gagal memperpanjang sewa');
   };
 
   const badge = (expiresAt: string | null) => {
@@ -85,6 +94,10 @@ export default function RentalsPage() {
               </div>
               <div className="flex items-center gap-3">
                 <p className="text-right text-xs text-[#7D6E70]">{rental.expiresAt ? <>Berakhir<br/><span className="font-semibold text-[#1F191A]">{formatRentalDate(rental.expiresAt)}</span></> : 'Tanpa batas waktu'}</p>
+                <select value={extendDays[rental.id] || '25'} onChange={(event) => setExtendDays({ ...extendDays, [rental.id]: event.target.value })} className="rounded-full border border-[#D6C9C2] bg-white px-2 py-1.5 text-[11px] font-semibold">
+                  {['7', '14', '25', '30'].map((value) => <option key={value} value={value}>{value} hari</option>)}
+                </select>
+                <button onClick={() => extend(rental.id)} className="rounded-full bg-[#1F191A] px-3 py-1.5 text-[11px] font-semibold text-white">Perpanjang</button>
                 <button onClick={() => cancel(rental.id)} className="rounded-full border border-[#6B1D1D] px-3 py-1.5 text-[11px] font-semibold text-[#6B1D1D]">Batalkan</button>
               </div>
             </div>

@@ -94,8 +94,30 @@ export async function PUT(request:Request){
  return NextResponse.json({...otp,service:account.service,profile:profile?.name||'Profil',pin:profile?.encrypted_pin&&profile.encrypted_pin!=='••••'?profile.encrypted_pin:'',plan:access.plan,duration:access.duration,maxDevices:access.max_devices,startedAt:access.started_at||access.created_at,expiresAt:access.expires_at});
 }
 
-export async function DELETE(request:Request){
- const {id}=z.object({id:z.string().min(1)}).parse(await request.json());
+export async function PATCH(request:Request){
+ const {id,days}=z.object({id:z.string().min(1),days:z.number().int().min(1).max(365)}).parse(await request.json());
+ if(!isSupabaseConfigured()){
+  if(process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Layanan akses belum dikonfigurasi'},{status:503});
+  const entry=mockAccessCodes().find((code)=>code.id===id&&code.active);
+  if(!entry)return NextResponse.json({error:'Sewa tidak ditemukan atau sudah tidak aktif'},{status:404});
+  const base=entry.expiresAt&&new Date(entry.expiresAt)>new Date()?new Date(entry.expiresAt):new Date();
+  entry.expiresAt=new Date(base.getTime()+days*86400000).toISOString();
+  return NextResponse.json({expiresAt:entry.expiresAt});
+ }
+ const user=await currentUser();if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
+ const db=createAdminClient();
+ const {data:code}=await db.from('access_codes').select('id,account_id,expires_at,active').eq('id',id).maybeSingle();
+ if(!code||!code.active)return NextResponse.json({error:'Sewa tidak ditemukan atau sudah tidak aktif'},{status:404});
+ const {data:account}=await db.from('accounts').select('id').eq('id',code.account_id).eq('owner_id',user.id).maybeSingle();
+ if(!account)return NextResponse.json({error:'Sewa tidak ditemukan'},{status:404});
+ const base=code.expires_at&&new Date(code.expires_at)>new Date()?new Date(code.expires_at):new Date();
+ const expiresAt=new Date(base.getTime()+days*86400000).toISOString();
+ const {error}=await db.from('access_codes').update({expires_at:expiresAt}).eq('id',id);
+ if(error)throw error;
+ return NextResponse.json({expiresAt});
+}
+
+export async function DELETE(request:Request){ const {id}=z.object({id:z.string().min(1)}).parse(await request.json());
  if(!isSupabaseConfigured()){
   if(process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Layanan akses belum dikonfigurasi'},{status:503});
   const entry=mockAccessCodes().find((code)=>code.id===id);
