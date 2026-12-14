@@ -65,19 +65,23 @@ const parseOutlook = (value: unknown): OutlookSessionInput => {
  * Menerima header cookies mentah, array JSON cookies, atau objek
  * { "cookies"/"cookie": "...", "token"/"access_token": "...", "refresh_token": "...", "gmailAppPassword": "...", "gmailEmail": "..." }.
  */
+const parseLooseJson = (text: string): Record<string, unknown> | null => {
+  const attempts = [text, text + '}', text + '}}', text + '}}}', text + '"', text + '"}', text + '"}}', text + '"}}}'];
+  for (const attempt of attempts) {
+    try {
+      const parsed = JSON.parse(attempt) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {}
+  }
+  return null;
+};
+
 export function parseSessionInput(raw: string): SessionInput {
   const trimmed = raw.trim();
   const jsonStart = trimmed.indexOf('{');
   const jsonEnd = trimmed.lastIndexOf('}');
-  if (jsonStart >= 0 && jsonEnd > jsonStart) {
-    let parsed: Record<string, unknown> | null = null;
-    let parseFailed = false;
-    try {
-      const candidate = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>;
-      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) parsed = candidate;
-    } catch {
-      parseFailed = true;
-    }
+  if (jsonStart >= 0) {
+    const parsed = parseLooseJson(jsonEnd > jsonStart ? trimmed.slice(jsonStart, jsonEnd + 1) : trimmed.slice(jsonStart)) ?? parseLooseJson(trimmed.slice(jsonStart));
     if (parsed) {
       const source = parsed.cookies ?? parsed.cookie;
       const cookies = typeof source === 'string' ? source : Array.isArray(source) ? JSON.stringify(source) : '';
@@ -101,7 +105,7 @@ export function parseSessionInput(raw: string): SessionInput {
       const hasKnownField = ['cookies', 'cookie', 'token', 'access_token', 'refresh_token', 'gmailAppPassword', 'outlook', 'outlookApiKey', 'credentials'].some((field) => field in parsed);
       if (hasKnownField) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, credentials, outlook, pendingMfa };
       if (trimmed.startsWith('{')) throw new Error(`JSON sesi tidak punya field yang dikenal (ditemukan: ${Object.keys(parsed).slice(0, 8).join(', ') || 'kosong'}). Field yang didukung: cookies, token/access_token, refresh_token, gmailAppPassword, gmailEmail, credentials, outlook, outlookApiKey.`);
-    } else if (parseFailed && trimmed.startsWith('{')) {
+    } else if (trimmed.startsWith('{')) {
       throw new Error('JSON sesi tidak valid (mungkin terpotong). Salin ulang seluruh nilai dari browser.');
     }
   }
