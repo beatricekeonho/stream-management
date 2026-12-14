@@ -10,6 +10,7 @@ export interface RentalCode {
   location?: string;
   device?: string;
   createdAt?: string | null;
+  startedAt?: string | null;
 }
 
 /** Sisa hari sewa; null berarti tanpa batas. Negatif/0 berarti sudah lewat. */

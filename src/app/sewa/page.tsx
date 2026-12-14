@@ -74,8 +74,9 @@ export default function RentalsPage() {
         {shown.map((rental) => {
           const account = accountFor(rental.accountId);
           const days = rentalDaysLeft(rental.expiresAt);
-          const barTotal = rental.createdAt && rental.expiresAt ? new Date(rental.expiresAt).getTime() - new Date(rental.createdAt).getTime() : 0;
-          const barUsed = rental.createdAt && barTotal > 0 ? Math.min(100, Math.max(0, Math.round(((Date.now() - new Date(rental.createdAt).getTime()) / barTotal) * 100))) : null;
+          const startAt = rental.startedAt || rental.createdAt;
+          const barTotal = startAt && rental.expiresAt ? new Date(rental.expiresAt).getTime() - new Date(startAt).getTime() : 0;
+          const barUsed = startAt && barTotal > 0 ? Math.min(100, Math.max(0, Math.round(((Date.now() - new Date(startAt).getTime()) / barTotal) * 100))) : null;
           return <div key={rental.id} className="border-b border-[#F0E9E5] p-5 last:border-0">
             <div className="flex flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1">
@@ -88,7 +89,7 @@ export default function RentalsPage() {
               </div>
             </div>
             <p className="mt-2 text-[11px] text-[#7D6E70]">{[rental.plan, rental.duration, rental.maxDevices ? `${rental.maxDevices} device` : '', rental.location, rental.device].filter(Boolean).join(' · ') || '—'}</p>
-            <p className="mt-1 text-[11px] text-[#7D6E70]">Mulai {formatRentalDate(rental.createdAt)}{rental.expiresAt ? <> · berakhir {formatRentalDate(rental.expiresAt)} · sisa {days !== null && days > 0 ? `${days} hari` : 'habis'}</> : ''}</p>
+            <p className="mt-1 text-[11px] text-[#7D6E70]">Mulai {formatRentalDate(rental.startedAt || rental.createdAt)}{rental.expiresAt ? <> · berakhir {formatRentalDate(rental.expiresAt)} · sisa {days !== null && days > 0 ? `${days} hari` : 'habis'}</> : ''}</p>
             {barUsed !== null && <div className="mt-3 h-1.5 rounded-full bg-[#F0E9E5]"><div className={`h-full rounded-full ${days !== null && days <= 3 ? 'bg-[#8A5A12]' : 'bg-[#47624A]'}`} style={{ width: `${barUsed}%` }} /></div>}
           </div>;
         })}

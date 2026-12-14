@@ -11,16 +11,16 @@ const hash=(value:string)=>crypto.createHash('sha256').update(value.trim().toUpp
 const ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const generateCode=()=>Array.from({length:6},()=>ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
 
-type MockAccessCode={id:string;code:string;accountId:string;profileId:string;expiresAt:string|null;active:boolean;buyerUsername?:string;maxDevices?:number;plan?:string;duration?:string;location?:string;device?:string;createdAt?:string};
+type MockAccessCode={id:string;code:string;accountId:string;profileId:string;expiresAt:string|null;active:boolean;buyerUsername?:string;maxDevices?:number;plan?:string;duration?:string;location?:string;device?:string;createdAt?:string;startedAt?:string};
 const store=globalThis as typeof globalThis & {__streamPanelAccessCodes?:MockAccessCode[]};
 const mockAccessCodes=()=>{if(!store.__streamPanelAccessCodes)store.__streamPanelAccessCodes=[];return store.__streamPanelAccessCodes};
 
-const createSchema=z.object({accountId:z.string().min(1),profileId:z.string().min(1),label:z.string().max(60).optional(),buyerUsername:z.string().max(60).optional(),plan:z.string().max(20).optional(),duration:z.string().max(20).optional(),location:z.string().max(60).optional(),device:z.string().max(60).optional(),pin:z.string().max(10).optional(),maxDevices:z.number().int().min(1).max(10).optional(),expiresAt:z.string().max(40).optional()});
+const createSchema=z.object({accountId:z.string().min(1),profileId:z.string().min(1),label:z.string().max(60).optional(),buyerUsername:z.string().max(60).optional(),plan:z.string().max(20).optional(),duration:z.string().max(20).optional(),location:z.string().max(60).optional(),device:z.string().max(60).optional(),pin:z.string().max(10).optional(),maxDevices:z.number().int().min(1).max(10).optional(),expiresAt:z.string().max(40).optional(),startedAt:z.string().max(40).optional()});
 
 export async function GET(){
  if(!isSupabaseConfigured()){
    if(process.env.ALLOW_MOCK_DATA!=='true')return NextResponse.json({error:'Layanan akses belum dikonfigurasi'},{status:503});
-   return NextResponse.json({codes:mockAccessCodes().filter((entry)=>entry.active).map((entry)=>({id:entry.id,accountId:entry.accountId,profileId:entry.profileId,expiresAt:entry.expiresAt,buyerUsername:entry.buyerUsername,maxDevices:entry.maxDevices,plan:entry.plan,duration:entry.duration,location:entry.location,device:entry.device,createdAt:entry.createdAt}))});
+   return NextResponse.json({codes:mockAccessCodes().filter((entry)=>entry.active).map((entry)=>({id:entry.id,accountId:entry.accountId,profileId:entry.profileId,expiresAt:entry.expiresAt,buyerUsername:entry.buyerUsername,maxDevices:entry.maxDevices,plan:entry.plan,duration:entry.duration,location:entry.location,device:entry.device,createdAt:entry.createdAt,startedAt:entry.startedAt}))});
  }
  const user=await currentUser();if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
  const db=createAdminClient();
@@ -28,9 +28,9 @@ export async function GET(){
  if(accountsError)throw accountsError;
  const ids=(accounts||[]).map((row)=>row.id);
  if(!ids.length)return NextResponse.json({codes:[]});
- const {data,error}=await db.from('access_codes').select('id,account_id,profile_id,expires_at,buyer_username,max_devices,plan,duration,location,device,created_at').eq('active',true).in('account_id',ids);
+ const {data,error}=await db.from('access_codes').select('id,account_id,profile_id,expires_at,buyer_username,max_devices,plan,duration,location,device,created_at,started_at').eq('active',true).in('account_id',ids);
  if(error)throw error;
- return NextResponse.json({codes:(data||[]).map((row)=>({id:row.id,accountId:row.account_id,profileId:row.profile_id,expiresAt:row.expires_at,buyerUsername:row.buyer_username,maxDevices:row.max_devices,plan:row.plan,duration:row.duration,location:row.location,device:row.device,createdAt:row.created_at}))});
+ return NextResponse.json({codes:(data||[]).map((row)=>({id:row.id,accountId:row.account_id,profileId:row.profile_id,expiresAt:row.expires_at,buyerUsername:row.buyer_username,maxDevices:row.max_devices,plan:row.plan,duration:row.duration,location:row.location,device:row.device,createdAt:row.created_at,startedAt:row.started_at}))});
 }
 
 export const maxDuration = 60;
@@ -48,7 +48,7 @@ export async function POST(request:Request){
    const profile=account.profiles.find((entry)=>entry.id===body.profileId);
    if(profile&&body.pin)profile.pin=body.pin;
    for(const entry of mockAccessCodes())if(entry.accountId===body.accountId&&entry.profileId===body.profileId&&entry.active)entry.active=false;
-   mockAccessCodes().push({id:crypto.randomUUID(),code,accountId:body.accountId,profileId:body.profileId,expiresAt:body.expiresAt||null,active:true,buyerUsername:body.buyerUsername,maxDevices:body.maxDevices??1,plan:body.plan,duration:body.duration,location:body.location,device:body.device,createdAt:new Date().toISOString()});
+   mockAccessCodes().push({id:crypto.randomUUID(),code,accountId:body.accountId,profileId:body.profileId,expiresAt:body.expiresAt||null,active:true,buyerUsername:body.buyerUsername,maxDevices:body.maxDevices??1,plan:body.plan,duration:body.duration,location:body.location,device:body.device,createdAt:new Date().toISOString(),startedAt:body.startedAt});
    return NextResponse.json({code});
  }
  const user=await currentUser();if(!user)return NextResponse.json({error:'Unauthorized'},{status:401});
@@ -61,7 +61,7 @@ export async function POST(request:Request){
  // Satu profil hanya boleh punya satu sewa aktif: kode lama dinonaktifkan.
  const deactivated=await db.from('access_codes').update({active:false}).eq('account_id',body.accountId).eq('profile_id',body.profileId).eq('active',true);
  if(deactivated.error)throw deactivated.error;
- const {error}=await db.from('access_codes').insert({account_id:body.accountId,profile_id:body.profileId,label:body.label||body.buyerUsername||null,code_hash:hash(code),expires_at:body.expiresAt||null,max_devices:body.maxDevices??1,buyer_username:body.buyerUsername||null,plan:body.plan||null,duration:body.duration||null,location:body.location||null,device:body.device||null});
+ const {error}=await db.from('access_codes').insert({account_id:body.accountId,profile_id:body.profileId,label:body.label||body.buyerUsername||null,code_hash:hash(code),expires_at:body.expiresAt||null,started_at:body.startedAt||null,max_devices:body.maxDevices??1,buyer_username:body.buyerUsername||null,plan:body.plan||null,duration:body.duration||null,location:body.location||null,device:body.device||null});
  if(error)throw error;
  if(body.pin){const pinUpdate=await db.from('profiles').update({encrypted_pin:body.pin}).eq('account_id',body.accountId).eq('id',body.profileId);if(pinUpdate.error)throw pinUpdate.error}
  return NextResponse.json({code});
@@ -80,10 +80,10 @@ export async function PUT(request:Request){
    try{otp=await createProvider(account.service,decryptCookie(account.encryptedCookies)).getHouseholdCode()}
    catch(error){return NextResponse.json({error:error instanceof Error?error.message:'Gagal mengambil kode household'},{status:400})}
    const profile=account.profiles.find((entry)=>entry.id===access.profileId);
-   return NextResponse.json({...otp,service:account.service,profile:profile?.name||'Profil',pin:profile?.pin&&profile.pin!=='••••'?profile.pin:'',plan:access.plan,duration:access.duration,maxDevices:access.maxDevices,startedAt:access.createdAt,expiresAt:access.expiresAt});
+   return NextResponse.json({...otp,service:account.service,profile:profile?.name||'Profil',pin:profile?.pin&&profile.pin!=='••••'?profile.pin:'',plan:access.plan,duration:access.duration,maxDevices:access.maxDevices,startedAt:access.startedAt,expiresAt:access.expiresAt});
  }
  const db=createAdminClient();
- const {data:access}=await db.from('access_codes').select('account_id,profile_id,expires_at,active,plan,duration,max_devices,created_at').eq('code_hash',hash(code)).maybeSingle();
+ const {data:access}=await db.from('access_codes').select('account_id,profile_id,expires_at,active,plan,duration,max_devices,created_at,started_at').eq('code_hash',hash(code)).maybeSingle();
  if(!access?.active||(access.expires_at&&new Date(access.expires_at)<new Date()))return NextResponse.json({error:'Kode akses tidak valid atau kedaluwarsa'},{status:404});
  const {data:account}=await db.from('accounts').select('service,encrypted_cookies,profiles(id,name,encrypted_pin)').eq('id',access.account_id).maybeSingle();
  if(!account)return NextResponse.json({error:'Akun tidak tersedia'},{status:404});
@@ -91,7 +91,7 @@ export async function PUT(request:Request){
  try{otp=await createProvider(account.service,decryptCookie(account.encrypted_cookies)).getHouseholdCode()}
  catch(error){return NextResponse.json({error:error instanceof Error?error.message:'Gagal mengambil kode household'},{status:400})}
  const profile=(account.profiles as unknown as Array<{id:string;name:string;encrypted_pin?:string|null}>).find(p=>p.id===access.profile_id);
- return NextResponse.json({...otp,service:account.service,profile:profile?.name||'Profil',pin:profile?.encrypted_pin&&profile.encrypted_pin!=='••••'?profile.encrypted_pin:'',plan:access.plan,duration:access.duration,maxDevices:access.max_devices,startedAt:access.created_at,expiresAt:access.expires_at});
+ return NextResponse.json({...otp,service:account.service,profile:profile?.name||'Profil',pin:profile?.encrypted_pin&&profile.encrypted_pin!=='••••'?profile.encrypted_pin:'',plan:access.plan,duration:access.duration,maxDevices:access.max_devices,startedAt:access.started_at||access.created_at,expiresAt:access.expires_at});
 }
 
 export async function DELETE(request:Request){

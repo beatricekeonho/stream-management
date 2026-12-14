@@ -93,7 +93,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
     const response = await fetch('/api/access', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accountId: target.accountId, profileId: target.profileId, buyerUsername: values.buyer || undefined, plan: values.plan, duration: values.duration, location: values.location, device: values.device, pin: values.pin || undefined, maxDevices, expiresAt }),
+      body: JSON.stringify({ accountId: target.accountId, profileId: target.profileId, buyerUsername: values.buyer || undefined, plan: values.plan, duration: values.duration, location: values.location, device: values.device, pin: values.pin || undefined, maxDevices, startedAt: base.toISOString(), expiresAt }),
     });
     const created = await response.json().catch(() => null);
     if (!response.ok) return notify(created?.error || 'Gagal membuat kode akses');
