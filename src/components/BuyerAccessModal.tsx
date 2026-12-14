@@ -65,7 +65,8 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
     })().map((account) => {
         const active = activeCodesFor(account.id);
         const profile = [...account.profiles].sort((a, b) => active.filter((code) => code.profileId === a.id).length - active.filter((code) => code.profileId === b.id).length)[0];
-        return profile ? { account, profile } : null;
+        const profileIsFree = profile && !active.some((code) => code.profileId === profile.id);
+        return profileIsFree ? { account, profile } : null;
       })
       .filter((entry): entry is { account: StreamAccount; profile: StreamProfile } => Boolean(entry));
   const available = availableFor(service);

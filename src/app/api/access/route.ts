@@ -46,6 +46,8 @@ export async function POST(request:Request){
    const activeMockCodes=mockAccessCodes().filter((entry)=>entry.accountId===body.accountId&&entry.active&&(!entry.expiresAt||new Date(entry.expiresAt)>new Date()));
    if(activeMockCodes.length>=(account.maxUsers??1))return NextResponse.json({error:'Kuota user akun penuh'},{status:400});
    const profile=account.profiles.find((entry)=>entry.id===body.profileId);
+   const occupiedMock=activeMockCodes.find((entry)=>entry.profileId===body.profileId);
+   if(occupiedMock)return NextResponse.json({error:`Profil sedang disewa${occupiedMock.expiresAt?` sampai ${new Date(occupiedMock.expiresAt).toLocaleDateString('id-ID')}`:''}`},{status:409});
    if(profile&&body.pin)profile.pin=body.pin;
    for(const entry of mockAccessCodes())if(entry.accountId===body.accountId&&entry.profileId===body.profileId&&entry.active)entry.active=false;
    mockAccessCodes().push({id:crypto.randomUUID(),code,accountId:body.accountId,profileId:body.profileId,expiresAt:body.expiresAt||null,active:true,buyerUsername:body.buyerUsername,maxDevices:body.maxDevices??1,plan:body.plan,duration:body.duration,location:body.location,device:body.device,createdAt:new Date().toISOString(),startedAt:body.startedAt});
@@ -58,7 +60,10 @@ export async function POST(request:Request){
  const {count,error:countError}=await db.from('access_codes').select('id',{count:'exact',head:true}).eq('account_id',body.accountId).eq('active',true).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`);
  if(countError)throw countError;
  if((count??0)>=(account.max_users??1))return NextResponse.json({error:'Kuota user akun penuh'},{status:400});
- // Satu profil hanya boleh punya satu sewa aktif: kode lama dinonaktifkan.
+ // Profil yang masih disewa tidak boleh ditimpa.
+ const {data:occupied}=await db.from('access_codes').select('id,expires_at').eq('account_id',body.accountId).eq('profile_id',body.profileId).eq('active',true).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`).maybeSingle();
+ if(occupied)return NextResponse.json({error:`Profil sedang disewa${occupied.expires_at?` sampai ${new Date(occupied.expires_at).toLocaleDateString('id-ID')}`:''}`},{status:409});
+ // Kode lama yang sudah kedaluwarsa untuk profil ini dinonaktifkan.
  const deactivated=await db.from('access_codes').update({active:false}).eq('account_id',body.accountId).eq('profile_id',body.profileId).eq('active',true);
  if(deactivated.error)throw deactivated.error;
  const {error}=await db.from('access_codes').insert({account_id:body.accountId,profile_id:body.profileId,label:body.label||body.buyerUsername||null,code_hash:hash(code),expires_at:body.expiresAt||null,started_at:body.startedAt||null,max_devices:body.maxDevices??1,buyer_username:body.buyerUsername||null,plan:body.plan||null,duration:body.duration||null,location:body.location||null,device:body.device||null});
