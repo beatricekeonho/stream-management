@@ -2,23 +2,30 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { StreamAccount, ServiceType } from '@/types/stream';
-import { Activity, ArrowRight, ChevronRight, CircleUserRound, Cookie, FileClock, Key, LayoutGrid, Monitor, Plus, Search, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Activity, ArrowRight, CalendarClock, ChevronRight, CircleUserRound, Cookie, FileClock, Key, LayoutGrid, Monitor, Plus, Search, Settings2, ShieldCheck, Sparkles, X } from 'lucide-react';
 import BuyerAccessModal from '@/components/BuyerAccessModal';
+import { RentalCode, rentalDaysLeft } from '@/lib/rental';
 
 const services:ServiceType[]=['Netflix','Disney+'];
 const brand:Record<ServiceType,{bg:string;mark:string}>={Netflix:{bg:'bg-[#991B1B]',mark:'N'},'Disney+':{bg:'bg-[#1E3A8A]',mark:'D+'}};
 
 export default function DashboardPage(){
- const [accounts,setAccounts]=useState<StreamAccount[]>([]),[filter,setFilter]=useState<'Semua'|ServiceType>('Semua'),[query,setQuery]=useState(''),[modal,setModal]=useState(false),[loading,setLoading]=useState(false),[notice,setNotice]=useState(''),[buyerOpen,setBuyerOpen]=useState(false);
+ const [accounts,setAccounts]=useState<StreamAccount[]>([]),[rentals,setRentals]=useState<RentalCode[]>([]),[filter,setFilter]=useState<'Semua'|ServiceType>('Semua'),[query,setQuery]=useState(''),[modal,setModal]=useState(false),[loading,setLoading]=useState(false),[notice,setNotice]=useState(''),[buyerOpen,setBuyerOpen]=useState(false);
  const [form,setForm]=useState({name:'',service:'Netflix' as ServiceType,cookies:'',note:''});
- const load=async()=>{const res=await fetch('/api/accounts');if(res.ok)setAccounts(await res.json())};useEffect(()=>{load()},[]);
+ const load=async()=>{const [res,accessRes]=await Promise.all([fetch('/api/accounts'),fetch('/api/access')]);if(res.ok)setAccounts(await res.json());if(accessRes.ok){const data=await accessRes.json();setRentals(data.codes||[])}};useEffect(()=>{load()},[]);
  const shown=useMemo(()=>accounts.filter(a=>(filter==='Semua'||a.service===filter)&&`${a.name} ${a.email}`.toLowerCase().includes(query.toLowerCase())),[accounts,filter,query]);
  const devices=accounts.reduce((sum,a)=>sum+a.devices.length,0),attention=accounts.filter(a=>a.status!=='Aktif').length;
+ const rentalsSorted=useMemo(()=>[...rentals].sort((a,b)=>{const av=a.expiresAt?new Date(a.expiresAt).getTime():Number.MAX_SAFE_INTEGER,bv=b.expiresAt?new Date(b.expiresAt).getTime():Number.MAX_SAFE_INTEGER;return av-bv}),[rentals]);
+ const activeRentals=rentalsSorted.filter(r=>!r.expiresAt||new Date(r.expiresAt).getTime()>Date.now());
+ const expiringRentals=activeRentals.filter(r=>{const d=rentalDaysLeft(r.expiresAt);return d!==null&&d<=3});
+ const expiredRentals=rentalsSorted.filter(r=>r.expiresAt&&new Date(r.expiresAt).getTime()<=Date.now());
+ const accountNameFor=(accountId:string)=>accounts.find(a=>a.id===accountId)?.name||'Akun';
+ const profileNameFor=(accountId:string,profileId:string)=>accounts.find(a=>a.id===accountId)?.profiles.find(p=>p.id===profileId)?.name||'Profil';
  const add=async(e:React.FormEvent)=>{e.preventDefault();setLoading(true);const res=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)}),data=await res.json();setLoading(false);if(!res.ok)return setNotice(data.error||'Gagal menyimpan akun.');setModal(false);setForm({name:'',service:'Netflix',cookies:'',note:''});setNotice(data.syncError?`Akun tersimpan, tapi sync gagal: ${data.syncError}`:'Akun berhasil dihubungkan.');load()};
  return <main className="min-h-screen bg-[#F7F2EE] text-[#1F191A]">
   <aside className="fixed inset-y-0 left-0 z-40 hidden w-[92px] flex-col items-center border-r border-[#DED3CD] bg-[#241B1D] py-6 text-white lg:flex">
    <Link href="/" className="editorial grid h-11 w-11 place-items-center rounded-full bg-[#F2E8E2] text-xl font-bold italic text-[#6B1D1D]">S</Link>
-   <nav className="mt-14 flex flex-1 flex-col gap-3"><Link href="/" className="grid h-11 w-11 place-items-center rounded-2xl bg-[#6B1D1D]"><LayoutGrid className="h-4 w-4"/></Link><Link href="/akses" className="grid h-11 w-11 place-items-center rounded-2xl text-[#BBAEB0] hover:bg-white/10"><FileClock className="h-4 w-4"/></Link><button className="grid h-11 w-11 place-items-center rounded-2xl text-[#BBAEB0] hover:bg-white/10"><Settings2 className="h-4 w-4"/></button></nav>
+   <nav className="mt-14 flex flex-1 flex-col gap-3"><Link href="/" className="grid h-11 w-11 place-items-center rounded-2xl bg-[#6B1D1D]"><LayoutGrid className="h-4 w-4"/></Link><Link href="/akses" className="grid h-11 w-11 place-items-center rounded-2xl text-[#BBAEB0] hover:bg-white/10"><FileClock className="h-4 w-4"/></Link><Link href="/sewa" className="grid h-11 w-11 place-items-center rounded-2xl text-[#BBAEB0] hover:bg-white/10"><CalendarClock className="h-4 w-4"/></Link><button className="grid h-11 w-11 place-items-center rounded-2xl text-[#BBAEB0] hover:bg-white/10"><Settings2 className="h-4 w-4"/></button></nav>
    <CircleUserRound className="h-5 w-5 text-[#BBAEB0]"/>
   </aside>
   <div className="lg:pl-[92px]">
@@ -27,6 +34,19 @@ export default function DashboardPage(){
     <section className="grid gap-8 border-b border-[#DED3CD] pb-10 xl:grid-cols-[1.2fr_.8fr]">
      <div><span className="inline-flex items-center gap-2 rounded-full border border-[#D6C9C2] px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-[#6B1D1D]"><Sparkles className="h-3 w-3"/>Session desk</span><h1 className="editorial mt-6 max-w-3xl text-[48px] leading-[.96] tracking-[-.035em] md:text-[72px]">Koleksi streaming,<br/><em className="font-normal text-[#6B1D1D]">dikelola dengan tenang.</em></h1><p className="mt-6 max-w-xl text-sm leading-7 text-[#7D6E70]">Satu ruang kerja untuk dua layanan utama. Sesi, perangkat, akses buyer, dan aktivitas akun tersusun tanpa keramaian visual.</p></div>
      <div className="grid content-end grid-cols-3 border-y border-[#D6C9C2] xl:border-y-0 xl:border-l">{[[accounts.length,'Akun'],[devices,'Perangkat'],[attention,'Perlu dicek']].map(([value,label],i)=><div key={label} className={`py-6 text-center xl:py-8 ${i?'border-l border-[#D6C9C2]':''}`}><p className="tabular text-3xl font-semibold md:text-5xl">{value}</p><p className="mt-2 text-[10px] font-bold uppercase tracking-[.15em] text-[#7D6E70]">{label}</p></div>)}</div>
+    </section>
+
+    <section className="mt-8 rounded-[22px] border border-[#E2D9D4] bg-white p-5 md:p-6">
+     <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.18em] text-[#7D6E70]">Monitoring sewa</p><h2 className="mt-1 text-xl font-semibold">{activeRentals.length} sewa aktif</h2></div><Link href="/sewa" className="flex items-center gap-2 rounded-full border border-[#D6C9C2] px-4 py-2 text-xs font-semibold">Lihat semua<ArrowRight className="h-3.5 w-3.5"/></Link></div>
+     <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+      <div className="rounded-xl bg-[#F8F4F1] px-4 py-3"><p className="tabular text-2xl font-semibold">{activeRentals.length}</p><p className="text-[10px] font-bold uppercase tracking-wider text-[#7D6E70]">Aktif</p></div>
+      <div className="rounded-xl bg-[#FBF3E4] px-4 py-3"><p className="tabular text-2xl font-semibold text-[#8A5A12]">{expiringRentals.length}</p><p className="text-[10px] font-bold uppercase tracking-wider text-[#8A5A12]">Segera habis</p></div>
+      <div className="rounded-xl bg-[#F9ECEA] px-4 py-3"><p className="tabular text-2xl font-semibold text-[#991B1B]">{expiredRentals.length}</p><p className="text-[10px] font-bold uppercase tracking-wider text-[#991B1B]">Lewat</p></div>
+     </div>
+     <div className="mt-4 divide-y divide-[#F0E9E5]">
+      {activeRentals.slice(0,5).map(rental=>{const days=rentalDaysLeft(rental.expiresAt);return <Link href={`/akun/${rental.accountId}`} key={rental.id} className="flex flex-wrap items-center gap-3 py-3 text-sm hover:text-[#6B1D1D]"><span className="min-w-0 flex-1 truncate font-semibold">{profileNameFor(rental.accountId,rental.profileId)}<span className="font-normal text-[#7D6E70]"> · {accountNameFor(rental.accountId)}</span></span><span className="text-xs text-[#7D6E70]">{rental.buyerUsername||'buyer'}</span><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${days!==null&&days<=3?'bg-[#FBF3E4] text-[#8A5A12]':'bg-[#EEF2EC] text-[#47624A]'}`}>{days===null?'tanpa batas':days<=0?'habis':`${days} hari lagi`}</span></Link>})}
+      {!activeRentals.length&&<p className="py-4 text-sm text-[#7D6E70]">Belum ada sewa aktif.</p>}
+     </div>
     </section>
 
     <section className="mt-8 grid gap-6 xl:grid-cols-[280px_1fr]">
