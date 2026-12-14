@@ -51,10 +51,18 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
 
   const activeCodesFor = (accountId: string) => codes.filter((code) => code.accountId === accountId && (!code.expiresAt || new Date(code.expiresAt).getTime() > Date.now()));
   const slotsLeftFor = (account: StreamAccount) => Math.max(0, (account.maxUsers ?? 1) - activeCodesFor(account.id).length);
-  const availableFor = (value: ServiceType) =>
-    accounts
-      .filter((account) => account.service === value && slotsLeftFor(account) > 0)
-      .map((account) => {
+  const requestedUsers = (plan: string) => {
+    const match = plan.match(/(\d+)\s*(?:u|user|users)\b/i);
+    return match ? Number(match[1]) : 0;
+  };
+  const availableFor = (value: ServiceType, requiredUsers = 0) =>
+    (() => {
+      const candidates = accounts.filter((account) => account.service === value && slotsLeftFor(account) > 0);
+      if (!requiredUsers) return candidates;
+      const enough = candidates.filter((account) => (account.maxUsers ?? 1) >= requiredUsers);
+      const exact = enough.filter((account) => (account.maxUsers ?? 1) === requiredUsers);
+      return exact.length ? exact : enough.length ? enough : candidates;
+    })().map((account) => {
         const active = activeCodesFor(account.id);
         const profile = [...account.profiles].sort((a, b) => active.filter((code) => code.profileId === a.id).length - active.filter((code) => code.profileId === b.id).length)[0];
         return profile ? { account, profile } : null;
@@ -73,7 +81,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
     const activeService = serviceOverride ?? service;
     const base = new Date(values.purchaseDate);
     if (Number.isNaN(base.getTime())) return notify('Tanggal pembelian tidak valid');
-    const candidates = availableFor(activeService);
+    const candidates = availableFor(activeService, requestedUsers(values.plan));
     const target = fixedAccountId && fixedProfileId && fixedAccount
       ? { accountId: fixedAccountId, profileId: fixedProfileId, account: fixedAccount, profile: fixedProfile }
       : candidates[0]
