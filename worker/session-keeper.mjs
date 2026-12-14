@@ -676,6 +676,11 @@ const runOnce = async (browser) => {
           fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
         } else {
           log('sesi tidak disimpan (' + status + ')', account.service, account.id.slice(0, 8));
+          if (status === 'login-required') {
+            const nowIso = new Date().toISOString();
+            await rest(`accounts?id=eq.${account.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'Perlu tindakan', updated_at: nowIso }) }).catch(() => {});
+            await rest('audit_logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ owner_id: account.owner_id, account_id: account.id, action: 'Sesi butuh login ulang', detail: 'Worker tidak bisa login otomatis: kredensial email|password belum diisi di sesi akun.' }) }).catch(() => {});
+          }
         }
       } finally {
         await context.close();
