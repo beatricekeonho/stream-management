@@ -124,8 +124,18 @@ const fetchInboxMessages = async (apiKey, outlook) => {
   });
   if (!response.ok) return null;
   const json = await response.json().catch(() => null);
-  return Array.isArray(json?.messages) ? json.messages : null;
+  return { code: typeof json?.code === 'string' ? json.code : null, messages: Array.isArray(json?.messages) ? json.messages : [] };
 };
+
+const sanitizeEmail = (value) => String(value || '')
+  .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+  .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+  .replace(/<head[\s\S]*?<\/head>/gi, ' ')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&nbsp;/g, ' ')
+  .replace(/&amp;/g, '&')
+  .replace(/&#\d+;/g, ' ')
+  .replace(/\s+/g, ' ');
 
 const extractCode = (content, digits) => {
   const length = Math.max(4, Math.min(8, digits));
@@ -257,11 +267,12 @@ const handleNetflix = async (page, credentials, session) => {
     let verified = false;
     let waitingLogged = false;
     while (!verified && tried.size < 3 && Date.now() - startedAt < 180000 && page.url().includes('/mfa')) {
-      const messages = (await fetchInboxMessages(session.outlookApiKey, parseOutlook(session.outlook))) || [];
+      const inbox = await fetchInboxMessages(session.outlookApiKey, parseOutlook(session.outlook));
+      const messages = inbox?.messages || [];
       const candidates = [];
       for (const message of messages) {
         const subject = message.subject || '';
-        const content = [subject, message.body || message.preview || ''].filter(Boolean).join('\n');
+        const content = sanitizeEmail([subject, message.body || message.preview || ''].filter(Boolean).join('\n'));
         const date = message.date ? Date.parse(message.date) : NaN;
         // Hanya email yang masuk setelah tombol "kirim kode" diklik; kode lama sudah basi.
         if (Number.isFinite(date) && date < startedAt) continue;
@@ -274,6 +285,11 @@ const handleNetflix = async (page, credentials, session) => {
           const code = extractCode(content, digits);
           if (code && !tried.has(code) && !candidates.some((candidate) => candidate.code === code)) candidates.push({ code, digits });
         }
+      }
+      // Kode dari API reader biasanya paling akurat; pakai lebih dulu.
+      const newestDate = messages[0]?.date ? Date.parse(messages[0].date) : NaN;
+      if (inbox?.code && (!Number.isFinite(newestDate) || newestDate >= startedAt) && !tried.has(inbox.code) && !candidates.some((candidate) => candidate.code === inbox.code)) {
+        candidates.unshift({ code: inbox.code, digits: inbox.code.length });
       }
       if (!candidates.length) {
         if (!waitingLogged) { log('Netflix: menunggu email OTP baru…'); waitingLogged = true; }
