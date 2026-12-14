@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { currentUser } from '@/lib/auth';
 import { createAdminClient, isSupabaseConfigured } from '@/lib/supabase/server';
-import { decryptCookie } from '@/lib/crypto';
+import { decryptCookie, encryptCookie } from '@/lib/crypto';
 import { createProvider } from '@/lib/providers';
 import { getMockAccountsDB } from '@/lib/mock-db';
 
@@ -93,8 +93,12 @@ export async function PUT(request:Request){
  const {data:account}=await db.from('accounts').select('service,encrypted_cookies,profiles(id,name,encrypted_pin)').eq('id',access.account_id).maybeSingle();
  if(!account)return NextResponse.json({error:'Akun tidak tersedia'},{status:404});
  let otp;
- try{otp=await createProvider(account.service,decryptCookie(account.encrypted_cookies)).getHouseholdCode()}
+ const provider=createProvider(account.service,decryptCookie(account.encrypted_cookies));
+ try{otp=await provider.getHouseholdCode()}
  catch(error){return NextResponse.json({error:error instanceof Error?error.message:'Gagal mengambil kode household'},{status:400})}
+ // Token bisa saja baru di-refresh (Disney merotasi refresh token): simpan kembali.
+ const updated=provider.getUpdatedSessionPayload();
+ if(updated){const saved=await db.from('accounts').update({encrypted_cookies:encryptCookie(updated),updated_at:new Date().toISOString()}).eq('id',access.account_id);if(saved.error)throw saved.error}
  const profile=(account.profiles as unknown as Array<{id:string;name:string;encrypted_pin?:string|null}>).find(p=>p.id===access.profile_id);
  return NextResponse.json({...otp,service:account.service,profile:profile?.name||'Profil',pin:profile?.encrypted_pin&&profile.encrypted_pin!=='••••'?profile.encrypted_pin:'',plan:access.plan,duration:access.duration,maxDevices:access.max_devices,startedAt:access.started_at||access.created_at,expiresAt:access.expires_at});
 }

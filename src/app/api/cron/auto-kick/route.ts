@@ -107,6 +107,8 @@ export async function GET(request:Request){
     if(deactivate.error)throw deactivate.error;
     expiredAccess+=expiredCodes.length;
    }
+   const updatedSession=provider.getUpdatedSessionPayload();
+   if(updatedSession){const saved=await db.from('accounts').update({encrypted_cookies:encryptCookie(updatedSession),updated_at:new Date().toISOString()}).eq('id',account.id);if(saved.error)throw saved.error}
    await db.from('accounts').update({last_sync:new Date().toISOString(),status:'Aktif',updated_at:new Date().toISOString()}).eq('id',account.id);
    await db.from('audit_logs').insert({owner_id:account.owner_id,account_id:account.id,action:'Monitoring perangkat',detail:`${unknown.length?`${unknown.length} perangkat asing ditemukan; ${accountKicks} berhasil dikeluarkan`:`${live.length} perangkat diperiksa; tidak ada perangkat asing`}${expiredCodes.length?`; ${expiredCodes.length} akses kedaluwarsa dinonaktifkan`:''}`});
    results.push({accountId:account.id,status:'ok',discovered:unknown.length,kicked:accountKicks});

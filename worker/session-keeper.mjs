@@ -489,7 +489,16 @@ const syncAccount = async (account, session, page) => {
   try {
     const synced = account.service === 'Netflix' && page
       ? await syncNetflixFromBrowser(page)
-      : await createProvider(account.service, JSON.stringify(session)).validateAndSync();
+      : await (async () => {
+          const provider = createProvider(account.service, JSON.stringify(session));
+          const result = await provider.validateAndSync();
+          // Token hasil refresh (Disney merotasi refresh token) harus ikut tersimpan.
+          const updated = provider.getUpdatedSessionPayload?.();
+          if (updated) {
+            try { Object.assign(session, parseSessionPayload(updated)); } catch {}
+          }
+          return result;
+        })();
     await persistSync(account, synced);
     log('data akun tersinkron', account.service, account.id.slice(0, 8), `(${synced.devices?.length || 0} perangkat, ${synced.profiles?.length || 0} profil)`);
     return synced;
