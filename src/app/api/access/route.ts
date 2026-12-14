@@ -47,6 +47,7 @@ export async function POST(request:Request){
    if(activeMockCodes.length>=(account.maxUsers??1))return NextResponse.json({error:'Kuota user akun penuh'},{status:400});
    const profile=account.profiles.find((entry)=>entry.id===body.profileId);
    if(profile&&body.pin)profile.pin=body.pin;
+   for(const entry of mockAccessCodes())if(entry.accountId===body.accountId&&entry.profileId===body.profileId&&entry.active)entry.active=false;
    mockAccessCodes().push({id:crypto.randomUUID(),code,accountId:body.accountId,profileId:body.profileId,expiresAt:body.expiresAt||null,active:true,buyerUsername:body.buyerUsername,maxDevices:body.maxDevices??1,plan:body.plan,duration:body.duration,location:body.location,device:body.device,createdAt:new Date().toISOString()});
    return NextResponse.json({code});
  }
@@ -57,6 +58,9 @@ export async function POST(request:Request){
  const {count,error:countError}=await db.from('access_codes').select('id',{count:'exact',head:true}).eq('account_id',body.accountId).eq('active',true).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`);
  if(countError)throw countError;
  if((count??0)>=(account.max_users??1))return NextResponse.json({error:'Kuota user akun penuh'},{status:400});
+ // Satu profil hanya boleh punya satu sewa aktif: kode lama dinonaktifkan.
+ const deactivated=await db.from('access_codes').update({active:false}).eq('account_id',body.accountId).eq('profile_id',body.profileId).eq('active',true);
+ if(deactivated.error)throw deactivated.error;
  const {error}=await db.from('access_codes').insert({account_id:body.accountId,profile_id:body.profileId,label:body.label||body.buyerUsername||null,code_hash:hash(code),expires_at:body.expiresAt||null,max_devices:body.maxDevices??1,buyer_username:body.buyerUsername||null,plan:body.plan||null,duration:body.duration||null,location:body.location||null,device:body.device||null});
  if(error)throw error;
  if(body.pin){const pinUpdate=await db.from('profiles').update({encrypted_pin:body.pin}).eq('account_id',body.accountId).eq('id',body.profileId);if(pinUpdate.error)throw pinUpdate.error}
