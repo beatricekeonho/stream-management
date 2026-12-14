@@ -19,6 +19,7 @@ export interface SessionInput {
   refreshToken: string;
   gmailAppPassword: string;
   gmailEmail: string;
+  credentials: string;
   outlook: OutlookSessionInput;
   pendingMfa: PendingMfa | null;
 }
@@ -85,18 +86,24 @@ export function parseSessionInput(raw: string): SessionInput {
       const refreshToken = typeof parsed.refresh_token === 'string' ? parsed.refresh_token : '';
       const gmailAppPassword = typeof parsed.gmailAppPassword === 'string' ? parsed.gmailAppPassword.replace(/\s+/g, '') : '';
       const gmailEmail = typeof parsed.gmailEmail === 'string' ? parsed.gmailEmail.trim() : '';
+      const credentialsSource = parsed.credentials;
+      const credentials = typeof credentialsSource === 'string'
+        ? credentialsSource.trim()
+        : credentialsSource && typeof credentialsSource === 'object' && !Array.isArray(credentialsSource)
+          ? [typeof (credentialsSource as Record<string, unknown>).email === 'string' ? ((credentialsSource as Record<string, unknown>).email as string).trim() : '', typeof (credentialsSource as Record<string, unknown>).password === 'string' ? ((credentialsSource as Record<string, unknown>).password as string).trim() : ''].filter(Boolean).join('|')
+          : '';
       const outlook = parseOutlook(parsed.outlook);
       if (!outlook.apiKey && typeof parsed.outlookApiKey === 'string') outlook.apiKey = parsed.outlookApiKey.trim();
       const pendingSource = parsed.pendingMfa && typeof parsed.pendingMfa === 'object' && !Array.isArray(parsed.pendingMfa) ? parsed.pendingMfa as Record<string, unknown> : {};
       const pendingMfa: PendingMfa | null = typeof pendingSource.serverState === 'string' && typeof pendingSource.serverScreenUpdate === 'string' && typeof pendingSource.sentAt === 'number'
         ? { serverState: pendingSource.serverState, serverScreenUpdate: pendingSource.serverScreenUpdate, sentAt: pendingSource.sentAt }
         : null;
-      const hasKnownField = ['cookies', 'cookie', 'token', 'access_token', 'refresh_token', 'gmailAppPassword', 'outlook', 'outlookApiKey'].some((field) => field in parsed);
-      if (hasKnownField) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, outlook, pendingMfa };
-      if (trimmed.startsWith('{')) throw new Error(`JSON sesi tidak punya field yang dikenal (ditemukan: ${Object.keys(parsed).slice(0, 8).join(', ') || 'kosong'}). Field yang didukung: cookies, token/access_token, refresh_token, gmailAppPassword, gmailEmail, outlook, outlookApiKey.`);
+      const hasKnownField = ['cookies', 'cookie', 'token', 'access_token', 'refresh_token', 'gmailAppPassword', 'outlook', 'outlookApiKey', 'credentials'].some((field) => field in parsed);
+      if (hasKnownField) return { cookies, token, refreshToken, gmailAppPassword, gmailEmail, credentials, outlook, pendingMfa };
+      if (trimmed.startsWith('{')) throw new Error(`JSON sesi tidak punya field yang dikenal (ditemukan: ${Object.keys(parsed).slice(0, 8).join(', ') || 'kosong'}). Field yang didukung: cookies, token/access_token, refresh_token, gmailAppPassword, gmailEmail, credentials, outlook, outlookApiKey.`);
     } else if (parseFailed && trimmed.startsWith('{')) {
       throw new Error('JSON sesi tidak valid (mungkin terpotong). Salin ulang seluruh nilai dari browser.');
     }
   }
-  return { cookies: trimmed, token: '', refreshToken: '', gmailAppPassword: '', gmailEmail: '', outlook: emptyOutlook(), pendingMfa: null };
+  return { cookies: trimmed, token: '', refreshToken: '', gmailAppPassword: '', gmailEmail: '', credentials: '', outlook: emptyOutlook(), pendingMfa: null };
 }
