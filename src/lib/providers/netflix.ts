@@ -303,17 +303,22 @@ export class NetflixCookieService {
     let householdCode: string | null = null;
     if (apiKey) {
       const inbox = await fetchOutlookInbox({ apiKey, credentials: [email, appPassword, refreshToken, clientId].join('|') });
-      const messages = inbox.messages.map((message) => ({ subject: message.subject || '', content: [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n') }));
-      const findCode = (digits: number) => {
+      // Urutkan terbaru dulu: API tidak menjamin urutan email.
+      const messages = inbox.messages
+        .map((message) => ({ subject: message.subject || '', content: [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n'), date: message.date ? Date.parse(message.date) : NaN }))
+        .sort((a, b) => (Number.isFinite(b.date) ? b.date : 0) - (Number.isFinite(a.date) ? a.date : 0));
+      const findCode = (digits: number, matcher?: RegExp) => {
         for (const message of messages) {
-          if (/verification|verifikasi/i.test(message.subject)) continue;
+          if (matcher && !matcher.test(message.subject)) continue;
+          if (!matcher && /verification|verifikasi/i.test(message.subject)) continue;
           const code = extractOtp(message.content, digits);
           if (code) return code;
         }
         return null;
       };
-      signInCode = findCode(4);
-      householdCode = findCode(6);
+      // Kode masuk (4 digit) dicari di email sign-in, kode rumah tangga (6 digit) di email verifikasi.
+      signInCode = findCode(4, /masuk|sign[- ]?in|login/i) ?? findCode(4);
+      householdCode = findCode(6, /verifikasi|verification|rumah tangga|household/i) ?? findCode(6);
     } else {
       const after = Date.now() - 10 * 60000;
       const [signIn, household] = await Promise.all([
@@ -324,6 +329,6 @@ export class NetflixCookieService {
       householdCode = household;
     }
     if (!signInCode && !householdCode) throw new Error('Kode Netflix (sign-in/household) tidak ditemukan di Outlook');
-    return { code: householdCode || signInCode || '', expiresIn: 900, signInCode: signInCode || undefined, householdCode: householdCode || undefined };
+    return { code: signInCode || householdCode || '', expiresIn: 900, signInCode: signInCode || undefined, householdCode: householdCode || undefined };
   }
 }
