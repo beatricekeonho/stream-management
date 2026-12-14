@@ -51,12 +51,12 @@ const toDateTimeLocal = (value: string): string | undefined => {
   let month = 0;
   let year = 0;
   let match: RegExpMatchArray | null;
-  if ((match = text.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/))) {
+  if ((match = text.match(/(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})/))) {
     year = Number(match[1]); month = Number(match[2]); day = Number(match[3]);
-  } else if ((match = text.match(/^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?$/))) {
+  } else if ((match = text.match(/(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?/))) {
     day = Number(match[1]); month = Number(match[2]); year = match[3] ? Number(match[3]) : now.getFullYear();
     if (year < 100) year += 2000;
-  } else if ((match = text.match(/^(\d{1,2})\s+([a-z]+)\.?\s*(\d{2,4})?$/))) {
+  } else if ((match = text.match(/(\d{1,2})\s+([a-z]+)\.?\s*(\d{2,4})?/))) {
     day = Number(match[1]); month = monthMap[match[2]] || 0; year = match[3] ? Number(match[3]) : now.getFullYear();
     if (year < 100) year += 2000;
   } else {
