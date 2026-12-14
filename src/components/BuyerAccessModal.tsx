@@ -26,6 +26,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
   const [codes, setCodes] = useState<ActiveCode[]>([]);
   const [form, setForm] = useState({
     seller: '@KWanita',
+    buyer: '',
     plan: '1u',
     duration: '1w',
     location: '',
@@ -84,7 +85,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
     const response = await fetch('/api/access', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accountId: target.accountId, profileId: target.profileId, buyerUsername: values.seller, plan: values.plan, duration: values.duration, location: values.location, device: values.device, pin: values.pin || undefined, maxDevices, expiresAt }),
+      body: JSON.stringify({ accountId: target.accountId, profileId: target.profileId, buyerUsername: values.buyer || undefined, plan: values.plan, duration: values.duration, location: values.location, device: values.device, pin: values.pin || undefined, maxDevices, expiresAt }),
     });
     const created = await response.json().catch(() => null);
     if (!response.ok) return notify(created?.error || 'Gagal membuat kode akses');
@@ -114,6 +115,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
     if (serviceMatch && !fixedProfileId) chooseService(serviceMatch);
     const merged = {
       ...form,
+      buyer: parsed.buyer ?? form.buyer,
       seller: parsed.seller ?? form.seller,
       plan: parsed.plan ?? form.plan,
       duration: parsed.duration ?? form.duration,
@@ -144,6 +146,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
         <button onClick={applyQuick} className="mt-2 w-full rounded-full bg-[#1F191A] py-2.5 text-xs font-semibold text-white">Isi otomatis &amp; generate</button>
         <div className="mt-4 grid grid-cols-2 gap-3">
           <input value={form.seller} onChange={(event) => setForm({ ...form, seller: event.target.value })} placeholder="Username seller" className={`${inputClass} col-span-2`} />
+          <input value={form.buyer} onChange={(event) => setForm({ ...form, buyer: event.target.value })} placeholder="Username buyer (penyewa)" className={`${inputClass} col-span-2`} />
           <input type="datetime-local" value={form.purchaseDate} onChange={(event) => setForm({ ...form, purchaseDate: event.target.value })} className={`${inputClass} col-span-2`} />
           <input value={form.plan} onChange={(event) => setForm({ ...form, plan: event.target.value })} placeholder="Plan (1u / disney)" className={inputClass} />
           <input value={form.duration} onChange={(event) => setForm({ ...form, duration: event.target.value })} placeholder="Durasi (1w / 7 hari)" className={inputClass} />

@@ -1,4 +1,5 @@
 export interface ParsedBuyerInput {
+  buyer?: string;
   seller?: string;
   purchaseDate?: string;
   plan?: string;
@@ -11,7 +12,9 @@ const normalizeKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9 ]/
 
 const keyMap: Record<string, keyof ParsedBuyerInput> = {
   'username seller': 'seller',
-  'username': 'seller',
+  'username buyer': 'buyer',
+  'username': 'buyer',
+  'buyer': 'buyer',
   'seller': 'seller',
   'tanggal pembelian': 'purchaseDate',
   'tanggal': 'purchaseDate',
