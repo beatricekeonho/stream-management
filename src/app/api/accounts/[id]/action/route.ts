@@ -82,14 +82,27 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     if (body.action === 'SYNC' || body.action === 'UPDATE_SESSION') {
-      const encryptedSession = body.action === 'UPDATE_SESSION' ? encryptCookie(body.session!) : null;
+      let sessionPayload = body.session;
+      if (body.action === 'UPDATE_SESSION' && body.session) {
+        // Merge dengan sesi lama supaya menempel sebagian field (mis. credentials) tidak menghapus cookies/token.
+        try {
+          const existing = JSON.parse(rawCookies) as Record<string, unknown>;
+          const incoming = JSON.parse(body.session) as Record<string, unknown>;
+          if (existing && typeof existing === 'object' && !Array.isArray(existing) && incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+            const merged = { ...existing, ...incoming };
+            delete merged.pendingMfa;
+            sessionPayload = JSON.stringify(merged);
+          }
+        } catch {}
+      }
+      const encryptedSession = body.action === 'UPDATE_SESSION' ? encryptCookie(sessionPayload!) : null;
       if (encryptedSession) {
         account.encryptedCookies = encryptedSession;
-        const parsedSession = parseSessionInput(body.session!);
-        console.log('[UPDATE_SESSION]', JSON.stringify({ outlook: { email: Boolean(parsedSession.outlook.email), appPassword: Boolean(parsedSession.outlook.appPassword), accessToken: Boolean(parsedSession.outlook.accessToken), clientId: Boolean(parsedSession.outlook.clientId), refreshToken: Boolean(parsedSession.outlook.refreshToken) }, hasToken: Boolean(parsedSession.token), hasRefresh: Boolean(parsedSession.refreshToken) }));
+        const parsedSession = parseSessionInput(sessionPayload!);
+        console.log('[UPDATE_SESSION]', JSON.stringify({ outlook: { email: Boolean(parsedSession.outlook.email), appPassword: Boolean(parsedSession.outlook.appPassword), accessToken: Boolean(parsedSession.outlook.accessToken), clientId: Boolean(parsedSession.outlook.clientId), refreshToken: Boolean(parsedSession.outlook.refreshToken) }, hasToken: Boolean(parsedSession.token), hasRefresh: Boolean(parsedSession.refreshToken), hasCredentials: Boolean(parsedSession.credentials) }));
         if (user) { const saved = await createAdminClient().from('accounts').update({ encrypted_cookies: encryptedSession, updated_at: new Date().toISOString() }).eq('id', id).eq('owner_id', user.id); if (saved.error) throw saved.error; }
       }
-      const activeService = encryptedSession ? createProvider(account.service, body.session!) : service;
+      const activeService = encryptedSession ? createProvider(account.service, sessionPayload!) : service;
       const synced = await activeService.validateAndSync();
       if (synced.email) account.email = synced.email;
       account.plan = synced.plan || account.plan;
