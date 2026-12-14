@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Stream Panel — Manage Streaming Accounts",
-  description: "Cookie-based streaming account & device manager",
+  title: "Sonerlust Management",
+  description: "Kelola akun streaming, sewa, dan akses buyer.",
 };
 
 export default function RootLayout({

@@ -1,4 +1,4 @@
-# Stream Panel (Cookie-Based Session Manager)
+# Sonerlust Management (Cookie-Based Session Manager)
 
 Next.js (App Router) + TypeScript + Tailwind CSS untuk mengelola akun Netflix dan Disney+ berbasis session cookies.
 
