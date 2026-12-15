@@ -5,6 +5,7 @@ import { createProvider } from '@/lib/providers';
 import { DisneyCookieService } from '@/lib/providers/disney';
 import { NetflixCookieService } from '@/lib/providers/netflix';
 import { parseSessionInput } from '@/lib/session-input';
+import { acquireAccountLock } from '@/lib/session-lock';
 import { ServiceType, StreamDevice } from '@/types/stream';
 
 export const maxDuration = 60;
@@ -57,7 +58,12 @@ export async function GET(request:Request){
  const results:Array<{accountId:string;status:string;discovered:number;kicked:number}>=[];
  
  for(const account of accounts){
+  const lock=await acquireAccountLock(account.id,{waitMs:15000});
+  if(!lock){results.push({accountId:account.id,status:'locked',discovered:0,kicked:0});continue}
   try{
+   // Baca ulang sesi terbaru setelah dapat kunci (token bisa sudah dirotasi proses lain).
+   const {data:fresh}=await db.from('accounts').select('id,owner_id,service,encrypted_cookies,devices(id,is_trusted,is_current_dashboard)').eq('id',account.id).maybeSingle();
+   if(fresh)Object.assign(account,fresh);
    const sessionPayload=decryptCookie(account.encrypted_cookies);
    const provider=createProvider(account.service,sessionPayload);
    const live=(await provider.validateAndSync()).devices;
@@ -118,7 +124,7 @@ export async function GET(request:Request){
    await db.from('accounts').update({status:'Perlu tindakan',updated_at:new Date().toISOString()}).eq('id',account.id);
    await db.from('audit_logs').insert({owner_id:account.owner_id,account_id:account.id,action:'Monitoring gagal',detail:message.slice(0,300)});
    results.push({accountId:account.id,status:'failed',discovered:0,kicked:0});
-  }
+  }finally{await lock.release()}
  }
  return NextResponse.json({ok:failed===0,checkedAt:new Date().toISOString(),accounts:accounts.length,discovered,kicked,failed,expiredAccess,mfaResults,results});
 }

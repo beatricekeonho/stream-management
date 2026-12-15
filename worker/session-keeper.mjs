@@ -439,6 +439,52 @@ const rest = async (resource, options = {}) => {
   return response;
 };
 
+// Lease lock per akun: hanya satu proses (worker/cron/halaman akses) yang boleh
+// me-refresh token akun pada satu waktu. Disney mencabut token bila dipakai bersamaan.
+const makeLock = (key, owner, ttlMs) => {
+  const renew = setInterval(() => {
+    fetch(`${SUPABASE_URL}/rest/v1/session_locks?key=eq.${encodeURIComponent(key)}&owner=eq.${encodeURIComponent(owner)}`, {
+      method: 'PATCH', headers: { ...dbHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked_until: new Date(Date.now() + ttlMs).toISOString() }),
+    }).catch(() => {});
+  }, Math.max(30_000, Math.floor(ttlMs / 3)));
+  renew.unref?.();
+  return {
+    release: async () => {
+      clearInterval(renew);
+      await fetch(`${SUPABASE_URL}/rest/v1/session_locks?key=eq.${encodeURIComponent(key)}&owner=eq.${encodeURIComponent(owner)}`, { method: 'DELETE' }).catch(() => {});
+    },
+  };
+};
+
+const acquireAccountLock = async (id, { ttlMs = 10 * 60 * 1000, waitMs = 30 * 1000 } = {}) => {
+  const key = `account:${id}`;
+  const owner = crypto.randomUUID();
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const lockedUntil = new Date(Date.now() + ttlMs).toISOString();
+    const insert = await fetch(`${SUPABASE_URL}/rest/v1/session_locks`, {
+      method: 'POST', headers: { ...dbHeaders, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      body: JSON.stringify({ key, owner, locked_until: lockedUntil }),
+    });
+    if (insert.status === 404) return makeLock(key, owner, ttlMs); // migrasi belum dijalankan
+    if (insert.ok) {
+      const rows = await insert.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length) return makeLock(key, owner, ttlMs);
+    }
+    const steal = await fetch(`${SUPABASE_URL}/rest/v1/session_locks?key=eq.${encodeURIComponent(key)}&locked_until=lt.${encodeURIComponent(new Date().toISOString())}`, {
+      method: 'PATCH', headers: { ...dbHeaders, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+      body: JSON.stringify({ owner, locked_until: lockedUntil }),
+    });
+    if (steal.ok) {
+      const rows = await steal.json().catch(() => []);
+      if (Array.isArray(rows) && rows.length) return makeLock(key, owner, ttlMs);
+    }
+    if (Date.now() >= deadline) return null;
+    await sleep(1000);
+  }
+};
+
 const persistSync = async (account, synced) => {
   const [oldDevicesResponse, oldProfilesResponse] = await Promise.all([
     rest(`devices?account_id=eq.${account.id}&select=id,is_trusted,is_current_dashboard`),
@@ -651,7 +697,13 @@ const runOnce = async (browser) => {
   const response = await fetch(`${SUPABASE_URL}/rest/v1/accounts?select=id,service,email,encrypted_cookies,updated_at,last_sync,auto_kick,owner_id&order=updated_at.asc`, { headers: dbHeaders });
   const accounts = await response.json();
   for (const account of accounts) {
+    const lock = await acquireAccountLock(account.id);
+    if (!lock) { log('lewati (sesi sedang dipakai proses lain)', account.service, account.id.slice(0, 8)); continue; }
     try {
+      // Baca ulang sesi terbaru setelah dapat kunci (token bisa sudah dirotasi proses lain).
+      const freshResponse = await fetch(`${SUPABASE_URL}/rest/v1/accounts?id=eq.${account.id}&select=id,service,email,encrypted_cookies,updated_at,last_sync,auto_kick,owner_id`, { headers: dbHeaders });
+      const [fresh] = await freshResponse.json().catch(() => []);
+      if (fresh) Object.assign(account, fresh);
       const session = parseSessionPayload(decrypt(account.encrypted_cookies));
       const credentials = parseCredentials(session.credentials);
       const disneyToken = account.service === 'Disney+'
@@ -704,6 +756,8 @@ const runOnce = async (browser) => {
       }
     } catch (error) {
       log('error akun', account.id.slice(0, 8), String(error).slice(0, 160));
+    } finally {
+      await lock.release();
     }
   }
 };
