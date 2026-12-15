@@ -102,7 +102,8 @@ const parseOutlook = (value) => {
     // Format 5 bagian: email|password|refresh_token|client_id|api_key (urutan bagian dipertahankan).
     result.appPassword = rest[0].replace(/\s+/g, '');
     result.refreshToken = rest[1];
-    result.apiKey = rest[2].trim();
+    // Bagian ke-5 kadang berisi email lain, bukan API key.
+    result.apiKey = rest[2].includes('@') ? '' : rest[2].trim();
   } else if (rest.length === 2) {
     const [longest, shortest] = [...rest].sort((a, b) => b.length - a.length);
     result.refreshToken = longest;
