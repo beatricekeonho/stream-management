@@ -120,6 +120,12 @@ const cookieEntries = (header, domain) => String(header || '')
   })
   .filter(Boolean);
 
+const outlookApiKey = (session) => String(
+  session.outlookApiKey
+  || (session.outlook && typeof session.outlook === 'object' ? session.outlook.apiKey : '')
+  || ''
+).trim();
+
 const readOtp = async (apiKey, outlook) => {
   if (!apiKey) return null;
   const credentials = [outlook.email || '', outlook.appPassword || '', outlook.refreshToken || '', outlook.clientId || ''].join('|');
@@ -323,12 +329,14 @@ const handleNetflix = async (page, credentials, session) => {
     }
     const startedAt = Date.now();
     const tried = new Set();
+    const apiKey = outlookApiKey(session);
+    if (!apiKey) log('Netflix: outlookApiKey kosong, email OTP tidak bisa dibaca');
     const expectedDigits = await detectOtpLength(page);
     if (expectedDigits) log('Netflix: form OTP meminta', expectedDigits, 'digit');
     let verified = false;
     let waitingLogged = false;
     while (!verified && tried.size < 3 && Date.now() - startedAt < 180000 && page.url().includes('/mfa')) {
-      const inbox = await fetchInboxMessages(session.outlookApiKey, parseOutlook(session.outlook));
+      const inbox = await fetchInboxMessages(apiKey, parseOutlook(session.outlook));
       const messages = inbox?.messages || [];
       const candidates = [];
       for (const message of messages) {
@@ -353,7 +361,13 @@ const handleNetflix = async (page, credentials, session) => {
         candidates.unshift({ code: inbox.code, digits: inbox.code.length });
       }
       if (!candidates.length) {
-        if (!waitingLogged) { log('Netflix: menunggu email OTP baru…'); waitingLogged = true; }
+        if (!waitingLogged) {
+          const newest = messages[0];
+          log('Netflix: menunggu email OTP baru…', inbox
+            ? `(${messages.length} email dibaca, terbaru: ${newest?.date || '-'} ${String(newest?.subject || '').slice(0, 60)})`
+            : '(inbox tidak bisa dibaca; cek outlook/outlookApiKey)');
+          waitingLogged = true;
+        }
         await sleep(8000);
         continue;
       }
@@ -402,7 +416,7 @@ const handleDisney = async (page, credentials, session) => {
     log('Disney: OTP diperlukan');
     const code = session.gmailEmail && session.gmailAppPassword
       ? await readGmailOtp({ email: session.gmailEmail, appPassword: String(session.gmailAppPassword).replace(/\s+/g, ''), after: Date.now() - 120000 })
-      : await readOtp(session.outlookApiKey, parseOutlook(session.outlook));
+      : await readOtp(outlookApiKey(session), parseOutlook(session.outlook));
     if (code && (await fillOtp(page, code))) {
       await page.getByRole('button', { name: /continue|lanjutkan|verify|kirim/i }).first().click().catch(() => {});
       await page.waitForTimeout(3000);
