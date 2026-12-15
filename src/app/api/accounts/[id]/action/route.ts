@@ -25,7 +25,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     let queuedMessage = '';
     const rawCookies = decryptCookie(account.encryptedCookies);
-    const service = createProvider(account.service, rawCookies);
+    if (body.action === 'UPDATE_SESSION' && !body.session) return NextResponse.json({ error: 'Sesi baru wajib diisi' }, { status: 400 });
+    // Sesi lama yang rusak (mis. cookies tidak valid) tidak boleh memblokir UPDATE_SESSION:
+    // provider sementara ini hanya dipakai kalau tidak ada sesi baru yang tersimpan.
+    const service = (() => {
+      try { return createProvider(account.service, rawCookies); }
+      catch (error) {
+        if (body.action !== 'UPDATE_SESSION') throw error;
+        return createProvider(account.service, account.service === 'Netflix' ? 'NetflixId=placeholder' : '{"token":"placeholder"}');
+      }
+    })();
 
     if (body.action === 'REQUEST_OTP' || body.action === 'VERIFY_OTP') {
       if (!(service instanceof DisneyCookieService)) return NextResponse.json({ error: 'OTP hanya didukung untuk Disney+' }, { status: 400 });
