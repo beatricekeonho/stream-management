@@ -324,20 +324,24 @@ const handleNetflix = async (page, credentials, session) => {
   }
   if (page.url().includes('/mfa')) {
     log('Netflix: MFA diperlukan');
+    const startedAt = Date.now();
     const sendEmail = page.getByRole('button', { name: /kirim kode melalui email|send code via email/i }).first();
     if (await sendEmail.isVisible().catch(() => false)) {
       await sendEmail.click();
+      log('Netflix: kode OTP diminta lewat email');
       await page.waitForTimeout(2000);
+    } else {
+      log('Netflix: tombol kirim kode email tidak ditemukan');
     }
-    const startedAt = Date.now();
     const tried = new Set();
     const apiKey = outlookApiKey(session);
     if (!apiKey) log('Netflix: outlookApiKey kosong, email OTP tidak bisa dibaca');
     const expectedDigits = await detectOtpLength(page);
     if (expectedDigits) log('Netflix: form OTP meminta', expectedDigits, 'digit');
+    const lengths = [...new Set([...(expectedDigits ? [expectedDigits] : []), 6, 4])];
     let verified = false;
     let waitingLogged = false;
-    while (!verified && tried.size < 3 && Date.now() - startedAt < 180000 && page.url().includes('/mfa')) {
+    while (!verified && tried.size < 3 && Date.now() - startedAt < 360000 && page.url().includes('/mfa')) {
       const inbox = await fetchInboxMessages(apiKey, parseOutlook(session.outlook));
       const messages = inbox?.messages || [];
       const candidates = [];
@@ -345,13 +349,8 @@ const handleNetflix = async (page, credentials, session) => {
         const subject = message.subject || '';
         const content = sanitizeEmail([subject, message.body || message.preview || ''].filter(Boolean).join('\n'));
         const date = message.date ? Date.parse(message.date) : NaN;
-        // Hanya email yang masuk setelah tombol "kirim kode" diklik; kode lama sudah basi.
-        if (Number.isFinite(date) && date < startedAt) continue;
-        const lengths = /verifikasi|verification/i.test(subject)
-          ? [6]
-          : /masuk|sign[- ]?in|login/i.test(subject)
-            ? [4]
-            : expectedDigits ? [expectedDigits, expectedDigits === 6 ? 4 : 6] : [6, 4];
+        // Hanya email yang masuk setelah tombol "kirim kode" diklik (toleransi 1 menit untuk beda jam server).
+        if (Number.isFinite(date) && date < startedAt - 60000) continue;
         for (const digits of lengths) {
           const code = extractCode(content, digits);
           if (code && !tried.has(code) && !candidates.some((candidate) => candidate.code === code)) candidates.push({ code, digits });
@@ -359,7 +358,7 @@ const handleNetflix = async (page, credentials, session) => {
       }
       // Kode dari API reader biasanya paling akurat; pakai lebih dulu.
       const newestDate = messages[0]?.date ? Date.parse(messages[0].date) : NaN;
-      if (inbox?.code && (!Number.isFinite(newestDate) || newestDate >= startedAt) && !tried.has(inbox.code) && !candidates.some((candidate) => candidate.code === inbox.code)) {
+      if (inbox?.code && (!Number.isFinite(newestDate) || newestDate >= startedAt - 60000) && !tried.has(inbox.code) && !candidates.some((candidate) => candidate.code === inbox.code)) {
         candidates.unshift({ code: inbox.code, digits: inbox.code.length });
       }
       if (!candidates.length) {
