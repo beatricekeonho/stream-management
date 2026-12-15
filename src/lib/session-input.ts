@@ -26,7 +26,7 @@ export interface SessionInput {
 
 const emptyOutlook = (): OutlookSessionInput => ({ email: '', appPassword: '', accessToken: '', clientId: '', refreshToken: '', apiKey: '' });
 
-/** Menerima objek outlook atau string pipa (urutan bebas): email|password|refresh_token|client_id */
+/** Menerima objek outlook atau string pipa (urutan bebas): email|password|refresh_token|client_id|api_key */
 const parseOutlook = (value: unknown): OutlookSessionInput => {
   if (typeof value === 'string') {
     const parts = value.split('|').map((part) => part.trim()).filter(Boolean);
@@ -37,13 +37,18 @@ const parseOutlook = (value: unknown): OutlookSessionInput => {
       if (!result.clientId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part)) { result.clientId = part; continue; }
       rest.push(part);
     }
-    rest.sort((a, b) => b.length - a.length);
-    if (rest.length === 1) {
+    if (rest.length >= 3) {
+      // Format 5 bagian: email|password|refresh_token|client_id|api_key (urutan bagian dipertahankan).
+      result.appPassword = rest[0].replace(/\s+/g, '');
+      result.refreshToken = rest[1];
+      result.apiKey = rest[2].trim();
+    } else if (rest.length === 2) {
+      const [longest, shortest] = [...rest].sort((a, b) => b.length - a.length);
+      result.refreshToken = longest;
+      result.appPassword = shortest.replace(/\s+/g, '');
+    } else if (rest.length === 1) {
       if (result.clientId) result.refreshToken = rest[0];
       else result.appPassword = rest[0].replace(/\s+/g, '');
-    } else if (rest.length >= 2) {
-      result.refreshToken = rest[0];
-      result.appPassword = rest[1].replace(/\s+/g, '');
     }
     return result;
   }

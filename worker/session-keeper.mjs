@@ -87,7 +87,7 @@ const parseCredentials = (value) => {
   return { email: parts.find((part) => part.includes('@')) || '', password: parts.find((part) => !part.includes('@')) || '' };
 };
 
-// Sama seperti panel: string pipa urutan bebas email|password|refresh_token|client_id.
+// Sama seperti panel: string pipa email|password|refresh_token|client_id|api_key (urutan bebas untuk 4 bagian).
 const parseOutlook = (value) => {
   if (value && typeof value === 'object') return value;
   const result = { email: '', appPassword: '', refreshToken: '', clientId: '', apiKey: '' };
@@ -98,13 +98,18 @@ const parseOutlook = (value) => {
     if (!result.clientId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part)) { result.clientId = part; continue; }
     rest.push(part);
   }
-  rest.sort((a, b) => b.length - a.length);
-  if (rest.length === 1) {
+  if (rest.length >= 3) {
+    // Format 5 bagian: email|password|refresh_token|client_id|api_key (urutan bagian dipertahankan).
+    result.appPassword = rest[0].replace(/\s+/g, '');
+    result.refreshToken = rest[1];
+    result.apiKey = rest[2].trim();
+  } else if (rest.length === 2) {
+    const [longest, shortest] = [...rest].sort((a, b) => b.length - a.length);
+    result.refreshToken = longest;
+    result.appPassword = shortest.replace(/\s+/g, '');
+  } else if (rest.length === 1) {
     if (result.clientId) result.refreshToken = rest[0];
     else result.appPassword = rest[0].replace(/\s+/g, '');
-  } else if (rest.length >= 2) {
-    result.refreshToken = rest[0];
-    result.appPassword = rest[1].replace(/\s+/g, '');
   }
   return result;
 };
@@ -120,11 +125,7 @@ const cookieEntries = (header, domain) => String(header || '')
   })
   .filter(Boolean);
 
-const outlookApiKey = (session) => String(
-  session.outlookApiKey
-  || (session.outlook && typeof session.outlook === 'object' ? session.outlook.apiKey : '')
-  || ''
-).trim();
+const outlookApiKey = (session) => String(session.outlookApiKey || parseOutlook(session.outlook).apiKey || '').trim();
 
 const readOtp = async (apiKey, outlook) => {
   if (!apiKey) return null;
