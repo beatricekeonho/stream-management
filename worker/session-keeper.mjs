@@ -65,15 +65,18 @@ const encrypt = (plain) => {
 };
 
 const parseSessionPayload = (plain) => {
+  const text = String(plain ?? '').trim();
   try {
-    return JSON.parse(plain);
+    return JSON.parse(text);
   } catch (error) {
     // Sesi lama kadang tersimpan terpotong (kurung penutup hilang di akhir).
     for (let extra = 1; extra <= 3; extra++) {
       try {
-        return JSON.parse(plain + '}'.repeat(extra));
+        return JSON.parse(text + '}'.repeat(extra));
       } catch {}
     }
+    // Sesi lama juga bisa tersimpan sebagai header cookies mentah, bukan JSON.
+    if (text && !text.startsWith('{') && !text.startsWith('[')) return { cookies: text };
     throw error;
   }
 };

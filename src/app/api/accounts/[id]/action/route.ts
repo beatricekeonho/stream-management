@@ -7,7 +7,7 @@ import { getMockAccountsDB } from '@/lib/mock-db';
 import { isSupabaseConfigured, createAdminClient } from '@/lib/supabase/server';
 import { currentUser } from '@/lib/auth';
 import { audit, findAccount } from '@/lib/repository';
-import { parseLooseSessionJson, parseSessionInput } from '@/lib/session-input';
+import { parseLooseSessionJson, parseSessionInput, normalizeSessionPayload } from '@/lib/session-input';
 import { z } from 'zod';
 
 export const maxDuration = 60;
@@ -86,7 +86,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       let sessionPayload = body.session;
       if (body.action === 'UPDATE_SESSION' && body.session) {
         // Merge dengan sesi lama supaya menempel sebagian field (mis. credentials) tidak menghapus cookies/token.
-        const incoming = parseLooseSessionJson(body.session);
+        const trimmedSession = body.session.trim();
+        const incoming = parseLooseSessionJson(body.session) ?? (/^[\[{]/.test(trimmedSession) ? null : { cookies: trimmedSession });
         if (incoming) {
           const existingRaw = rawCookies.trim();
           let existing: Record<string, unknown> | null = null;
@@ -96,6 +97,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             const merged = { ...existing, ...incoming };
             delete merged.pendingMfa;
             sessionPayload = JSON.stringify(merged);
+          } else {
+            sessionPayload = normalizeSessionPayload(body.session);
           }
         }
       }

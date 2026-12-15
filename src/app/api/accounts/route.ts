@@ -6,6 +6,7 @@ import { getMockAccountsDB } from '@/lib/mock-db';
 import { isSupabaseConfigured } from '@/lib/supabase/server';
 import { currentUser } from '@/lib/auth';
 import { insertAccount, listAccounts } from '@/lib/repository';
+import { normalizeSessionPayload } from '@/lib/session-input';
 import { z } from 'zod';
 
 const mockAccountsDB: StreamAccount[] = getMockAccountsDB([
@@ -75,7 +76,7 @@ export async function POST(req: Request) {
       billingDate: syncedData?.billingDate || '-',
       maxUsers: service === 'Disney+' ? 10 : 1,
       accountType: service === 'Disney+' ? '10 user' : '1 user 1 profile',
-      encryptedCookies: encryptCookie(cookies),
+      encryptedCookies: encryptCookie(normalizeSessionPayload(cookies)),
       autoKick: false,
       lastSync: 'baru saja',
       paymentMethod: syncedData?.paymentMethod,

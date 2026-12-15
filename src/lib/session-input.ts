@@ -61,30 +61,175 @@ const parseOutlook = (value: unknown): OutlookSessionInput => {
   return emptyOutlook();
 };
 
+const findJsonStart = (text: string) => {
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] === '{' || text[index] === '[') return index;
+  }
+  return -1;
+};
+
+/**
+ * Menormalkan input ala JSON/JavaScript lalu menutup bagian yang terpotong:
+ * string yang belum selesai, koma/kolon menggantung, dan kurung yang belum ditutup.
+ */
+const repairJson = (text: string): string | null => {
+  const stack: string[] = [];
+  let out = '';
+  let quote: '"' | "'" | '`' | null = null;
+  let escaped = false;
+
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+
+    if (quote) {
+      if (char === '\r') continue;
+      if (char === '\n') { out += '\\n'; escaped = false; continue; }
+      if (char === '\t') { out += '\\t'; escaped = false; continue; }
+      if (escaped) {
+        if (char === '"') out += '\\"';
+        else if (char === '\\') out += '\\\\';
+        else if (char === '/') out += '/';
+        else if (char === 'n' || char === 'r' || char === 't' || char === 'b' || char === 'f' || char === 'u') out += '\\' + char;
+        else if (char !== '\n') out += char;
+        escaped = false;
+        continue;
+      }
+      if (char === '\\') { escaped = true; continue; }
+      if (char === quote) { out += '"'; quote = null; continue; }
+      if (char === '"') { out += '\\"'; continue; }
+      out += char;
+      continue;
+    }
+
+    if (char === '/' && text[index + 1] === '/') {
+      while (index < text.length && text[index] !== '\n') index++;
+      continue;
+    }
+    if (char === '/' && text[index + 1] === '*') {
+      index += 2;
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index++;
+      index++;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') { quote = char; out += '"'; continue; }
+    if (char === '{' || char === '[') { stack.push(char); out += char; continue; }
+    if (char === '}' || char === ']') {
+      if (!stack.length) break;
+      stack.pop();
+      out = out.replace(/,\s*$/, '');
+      out += char;
+      if (!stack.length) return out;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(char)) {
+      let end = index;
+      while (end < text.length && /[\w$]/.test(text[end])) end++;
+      const word = text.slice(index, end);
+      index = end - 1;
+      let ahead = end;
+      while (ahead < text.length && /\s/.test(text[ahead])) ahead++;
+      if (text[ahead] === ':') out += JSON.stringify(word);
+      else if (word === 'true' || word === 'false' || word === 'null') out += word;
+      else if (word === 'undefined' || word === 'NaN' || word === 'Infinity') out += 'null';
+      else out += JSON.stringify(word);
+      continue;
+    }
+    out += char;
+  }
+
+  if (quote) {
+    if (escaped) out += '\\\\';
+    out += '"';
+  }
+  out = out.replace(/[\s,]+$/, '');
+  if (!out || out.endsWith(':')) return null;
+  while (stack.length) {
+    out = out.replace(/,\s*$/, '');
+    out += stack.pop() === '{' ? '}' : ']';
+  }
+  return out;
+};
+
+/** Parse JSON yang mungkin terpotong, memakai beberapa titik potong terakhir sebagai cadangan. */
+const parseLooseJson = (text: string): unknown | null => {
+  const start = findJsonStart(text);
+  if (start < 0) return null;
+  let candidate = text.slice(start).trim();
+  for (let attempt = 0; attempt < 60 && candidate; attempt++) {
+    const repaired = repairJson(candidate);
+    if (repaired) {
+      try {
+        const parsed = JSON.parse(repaired) as unknown;
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch {}
+    }
+    const cut = Math.max(candidate.lastIndexOf(','), candidate.lastIndexOf(':'), candidate.lastIndexOf('{'), candidate.lastIndexOf('['));
+    if (cut <= 0) return null;
+    candidate = candidate.slice(0, cut);
+  }
+  return null;
+};
+
+/** Ubah array cookie (hasil export browser) menjadi header "nama=nilai; nama=nilai". */
+const cookieHeaderFromArray = (items: unknown[]): string => {
+  const pairs: string[] = [];
+  const metadata = /^(domain|path|expires?|expiry|maxAge|httpOnly|secure|sameSite|hostOnly|session|size|priority|sameParty|sourceScheme|sourcePort|partitionKey)$/i;
+  for (const item of items) {
+    if (typeof item === 'string') {
+      if (item.includes('=')) pairs.push(item.trim());
+      continue;
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.name === 'string' && (typeof record.value === 'string' || typeof record.value === 'number')) {
+      pairs.push(`${record.name}=${record.value}`);
+      continue;
+    }
+    for (const [name, value] of Object.entries(record)) {
+      if (metadata.test(name)) continue;
+      if (typeof value !== 'string' && typeof value !== 'number') continue;
+      pairs.push(`${name}=${value}`);
+    }
+  }
+  return pairs.join('; ');
+};
+
 /**
  * Menerima header cookies mentah, array JSON cookies, atau objek
  * { "cookies"/"cookie": "...", "token"/"access_token": "...", "refresh_token": "...", "gmailAppPassword": "...", "gmailEmail": "..." }.
  */
 export const parseLooseSessionJson = (text: string): Record<string, unknown> | null => {
-  const attempts = [text, text + '}', text + '}}', text + '}}}', text + '"', text + '"}', text + '"}}', text + '"}}}'];
-  for (const attempt of attempts) {
-    try {
-      const parsed = JSON.parse(attempt) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-    } catch {}
+  const parsed = parseLooseJson(text);
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (Array.isArray(parsed)) {
+    const cookies = cookieHeaderFromArray(parsed);
+    return cookies ? { cookies } : null;
   }
-  return null;
+  return parsed as Record<string, unknown>;
+};
+
+/** Simpan sesi selalu sebagai JSON supaya worker (yang membaca JSON) tetap bisa membukanya. */
+export const normalizeSessionPayload = (raw: string): string => {
+  const trimmed = raw.trim();
+  const parsed = parseLooseJson(trimmed);
+  if (Array.isArray(parsed)) {
+    const cookies = cookieHeaderFromArray(parsed);
+    if (cookies) return JSON.stringify({ cookies });
+  } else if (parsed && typeof parsed === 'object') {
+    return JSON.stringify(parsed);
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) throw new Error('JSON sesi tidak valid (mungkin terpotong). Salin ulang seluruh nilai dari browser.');
+  return JSON.stringify({ cookies: trimmed });
 };
 
 export function parseSessionInput(raw: string): SessionInput {
   const trimmed = raw.trim();
-  const jsonStart = trimmed.indexOf('{');
-  const jsonEnd = trimmed.lastIndexOf('}');
+  const jsonStart = findJsonStart(trimmed);
   if (jsonStart >= 0) {
-    const parsed = parseLooseSessionJson(jsonEnd > jsonStart ? trimmed.slice(jsonStart, jsonEnd + 1) : trimmed.slice(jsonStart)) ?? parseLooseSessionJson(trimmed.slice(jsonStart));
+    const parsed = parseLooseSessionJson(trimmed);
     if (parsed) {
       const source = parsed.cookies ?? parsed.cookie;
-      const cookies = typeof source === 'string' ? source : Array.isArray(source) ? JSON.stringify(source) : '';
+      const cookies = typeof source === 'string' ? source : Array.isArray(source) ? cookieHeaderFromArray(source) : '';
       const rawToken = typeof parsed.token === 'string' ? parsed.token : typeof parsed.access_token === 'string' ? parsed.access_token : '';
       const token = rawToken.replace(/^Bearer\s+/i, '').trim();
       const refreshToken = typeof parsed.refresh_token === 'string' ? parsed.refresh_token : '';
