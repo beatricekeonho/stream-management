@@ -67,16 +67,28 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       if(user)await createAdminClient().from('devices').delete().eq('account_id',id).eq('id',body.deviceId!);
     }
 
-    if (body.action === 'KICK_UNTRUSTED') {
-      const untrusted = account.devices.filter((d) => !d.isTrusted && !d.isCurrentDashboard);
-      if (untrusted.length) {
+    if (body.action === 'KICK_UNTRUSTED' || body.action === 'KICK_ALL') {
+      const targets = body.action === 'KICK_ALL'
+        ? account.devices.filter((d) => !d.isCurrentDashboard)
+        : account.devices.filter((d) => !d.isTrusted && !d.isCurrentDashboard);
+      const kicked: string[] = [];
+      const failed: string[] = [];
+      if (targets.length) {
         const grant = await ensureGrant();
-        for (const dev of untrusted) {
-          await service.kickDevice(dev.id, grant);
+        for (const dev of targets) {
+          try {
+            if (await service.kickDevice(dev.id, grant)) kicked.push(dev.id);
+            else failed.push(dev.name);
+          } catch {
+            failed.push(dev.name);
+          }
         }
       }
-      account.devices = account.devices.filter((d) => d.isTrusted || d.isCurrentDashboard);
-      if(user)await createAdminClient().from('devices').delete().eq('account_id',id).eq('is_trusted',false).eq('is_current_dashboard',false);
+      // Hanya perangkat yang benar-benar dikeluarkan provider yang dihapus dari panel,
+      // supaya sync berikutnya tidak memunculkannya lagi seolah berhasil.
+      account.devices = account.devices.filter((d) => !kicked.includes(d.id));
+      if (user && kicked.length) await createAdminClient().from('devices').delete().eq('account_id', id).in('id', kicked);
+      if (failed.length) queuedMessage = `${failed.length} perangkat gagal dikeluarkan (ditolak sesi Netflix). Coba lagi setelah MFA/sesi valid.`;
     }
 
     if (body.action === 'KICK_ALL') {
