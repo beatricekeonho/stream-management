@@ -129,6 +129,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const knownDevices = new Map(account.devices.map((device) => [device.id, device]));
       account.devices = synced.devices.map((device) => ({ ...device, isTrusted: knownDevices.get(device.id)?.isTrusted ?? false, isCurrentDashboard: knownDevices.get(device.id)?.isCurrentDashboard }));
       const knownProfiles = new Map(account.profiles.map((profile) => [profile.id, profile]));
+      const previousProfileIds = account.profiles.map((profile) => profile.id);
       account.profiles = synced.profiles.map((profile) => ({ ...profile, pin: knownProfiles.get(profile.id)?.pin || profile.pin }));
       account.lastSync = new Date().toLocaleString('id-ID');
       if (user) {
@@ -141,6 +142,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         if (removedDeviceIds.length) { const removed = await db.from('devices').delete().eq('account_id', id).in('id', removedDeviceIds); if (removed.error) throw removed.error; }
         const profileRows = account.profiles.map((profile) => ({ account_id: id, id: profile.id, name: profile.name, avatar: profile.avatar || '', encrypted_pin: profile.pin || null, is_locked: Boolean(profile.isLocked), is_owner: Boolean(profile.isOwner), last_watched: profile.lastWatched || null, last_active: profile.lastActive || null }));
         if (profileRows.length) { const upsert = await db.from('profiles').upsert(profileRows, { onConflict: 'account_id,id' }); if (upsert.error) throw upsert.error; }
+        // Profil yang sudah tidak ada di Netflix dihapus, kecuali yang masih disewa aktif.
+        const removedProfileIds = previousProfileIds.filter((profileId) => !account.profiles.some((profile) => profile.id === profileId));
+        if (removedProfileIds.length) {
+          const { data: rented } = await db.from('access_codes').select('profile_id').eq('account_id', id).eq('active', true).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`);
+          const rentedIds = new Set((rented || []).map((row) => row.profile_id));
+          const deletable = removedProfileIds.filter((profileId) => !rentedIds.has(profileId));
+          if (deletable.length) { const removed = await db.from('profiles').delete().eq('account_id', id).in('id', deletable); if (removed.error) throw removed.error; }
+        }
       }
     }
 

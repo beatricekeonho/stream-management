@@ -543,6 +543,21 @@ const persistSync = async (account, synced) => {
     jobs.push(rest(`devices?account_id=eq.${account.id}&id=in.(${encodeURIComponent(filter)})`, { method: 'DELETE' }));
   }
 
+  // Profil yang sudah tidak ada di Netflix harus ikut hilang, kecuali yang masih disewa aktif.
+  const newProfileIds = new Set(profileRows.map((profile) => profile.id));
+  const removedProfiles = (Array.isArray(oldProfiles) ? oldProfiles : []).map((profile) => profile.id).filter((id) => !newProfileIds.has(id));
+  if (profileRows.length && removedProfiles.length) {
+    const now = encodeURIComponent(new Date().toISOString());
+    const rentedResponse = await rest(`access_codes?account_id=eq.${account.id}&active=eq.true&or=(expires_at.is.null,expires_at.gt.${now})&select=profile_id`);
+    const rented = await rentedResponse.json().catch(() => []);
+    const rentedIds = new Set((Array.isArray(rented) ? rented : []).map((row) => row.profile_id));
+    const deletable = removedProfiles.filter((id) => !rentedIds.has(id));
+    if (deletable.length) {
+      const filter = deletable.map((id) => `"${String(id).replace(/"/g, '')}"`).join(',');
+      jobs.push(rest(`profiles?account_id=eq.${account.id}&id=in.(${encodeURIComponent(filter)})`, { method: 'DELETE' }));
+    }
+  }
+
   await Promise.all(jobs);
 };
 
