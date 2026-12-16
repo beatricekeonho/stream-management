@@ -325,7 +325,7 @@ const handleNetflix = async (page, credentials, session) => {
   if (page.url().includes('/mfa')) {
     log('Netflix: MFA diperlukan');
     const startedAt = Date.now();
-    const emailOption = () => page.getByRole('button', { name: /kirim kode melalui email|send code via email|email me a code|kirim kode/i }).first();
+    const emailOption = () => page.locator('button, a, [role="button"]').filter({ hasText: /email a code|kirim kode melalui email|send code via email|email me a code/i }).first();
     let sentEmail = false;
     if (await emailOption().isVisible().catch(() => false)) {
       await emailOption().click();
