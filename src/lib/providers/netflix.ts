@@ -311,18 +311,20 @@ export class NetflixCookieService {
       const messages = inbox.messages
         .map((message) => ({ subject: message.subject || '', content: [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n'), date: message.date ? Date.parse(message.date) : NaN }))
         .sort((a, b) => (Number.isFinite(b.date) ? b.date : 0) - (Number.isFinite(a.date) ? a.date : 0));
-      const findCode = (digits: number, matcher?: RegExp) => {
+      const findCode = (digits: number, options: { subject?: RegExp; content?: RegExp } = {}) => {
         for (const message of messages) {
-          if (matcher && !matcher.test(message.subject)) continue;
-          if (!matcher && /verification|verifikasi/i.test(message.subject)) continue;
+          if (options.subject && !options.subject.test(message.subject)) continue;
+          if (options.content && !options.content.test(message.content)) continue;
           const code = extractOtp(message.content, digits);
           if (code) return code;
         }
         return null;
       };
-      // Kode masuk (4 digit) dicari di email sign-in, kode rumah tangga (6 digit) di email verifikasi.
-      signInCode = findCode(4, /masuk|sign[- ]?in|login/i) ?? findCode(4);
-      householdCode = findCode(6, /verifikasi|verification|rumah tangga|household/i) ?? findCode(6);
+      // Kode masuk (4 digit) dari email sign-in.
+      signInCode = findCode(4, { subject: /masuk|sign[- ]?in|login/i });
+      // Kode verifikasi generik bisa dipakai untuk ganti email/password akun: jangan pernah dibagikan.
+      // Hanya email yang benar-benar menyebut household yang boleh tampil sebagai kode rumah tangga.
+      householdCode = findCode(6, { content: /household|rumah tangga/i });
     } else {
       const after = Date.now() - 10 * 60000;
       const [signIn, household] = await Promise.all([
