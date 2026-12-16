@@ -171,10 +171,14 @@ export class NetflixCookieService {
     if (!apiKey) return [];
     const inbox = await fetchOutlookInbox({ apiKey, credentials: [email, appPassword, refreshToken, clientId].join('|') });
     const codes: string[] = [];
-    for (const message of inbox.messages) {
+    // Email bisa masuk beberapa detik sebelum sentAt tercatat, jadi beri toleransi 2 menit.
+    const threshold = after - 2 * 60000;
+    // API tidak menjamin urutan email: coba kode terbaru dulu.
+    const messages = [...inbox.messages].sort((a, b) => (b.date ? Date.parse(b.date) : 0) - (a.date ? Date.parse(a.date) : 0));
+    for (const message of messages) {
       if (!(message.fromEmail || '').toLowerCase().includes('netflix')) continue;
       const received = message.date ? Date.parse(message.date) : 0;
-      if (received && received < after) continue;
+      if (received && received < threshold) continue;
       const content = [message.subject, message.body || message.preview || ''].filter(Boolean).join('\n');
       const code = extractOtp(content, 6);
       if (code && !codes.includes(code)) codes.push(code);
