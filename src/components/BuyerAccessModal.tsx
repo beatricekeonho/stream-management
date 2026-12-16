@@ -71,6 +71,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
       .filter((entry): entry is { account: StreamAccount; profile: StreamProfile } => Boolean(entry));
   const available = availableFor(service);
   const slotsLeft = accounts.filter((account) => account.service === service).reduce((total, account) => total + slotsLeftFor(account), 0);
+  const slotsOccupied = accounts.filter((account) => account.service === service).reduce((total, account) => total + activeCodesFor(account.id).length, 0);
 
   const chooseService = (value: ServiceType) => {
     setService(value);
@@ -148,7 +149,7 @@ export default function BuyerAccessModal({ accounts, fixedAccountId, fixedProfil
             {services.map((value) => (
               <button key={value} onClick={() => chooseService(value)} className={`rounded-full border px-4 py-2 text-xs font-semibold ${service === value ? 'border-[#6B1D1D] bg-[#6B1D1D] text-white' : 'border-[#D6C9C2]'}`}>{value}</button>
             ))}
-            <span className="ml-auto self-center text-[11px] text-[#7D6E70]">{slotsLeft} slot tersisa</span>
+            <span className="ml-auto self-center text-[11px] text-[#7D6E70]"><b className="text-[#47624A]">{slotsLeft}</b> ready · {slotsOccupied} terisi</span>
           </div>
         )}
         <textarea rows={5} value={quickInput} onChange={(event) => setQuickInput(event.target.value)} placeholder={'Tempel data buyer, mis.:\n— username seller : @Laerichandesu\n— tanggal pembelian : 12/12/26\n— spesifik plan : 1u\n— durasi : 1w\n— lokasi : pekalongan\n— device : vivo y16'} className="mt-4 w-full resize-none rounded-xl bg-[#F3ECE8] p-4 font-mono text-xs leading-5 outline-none" />
