@@ -167,9 +167,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       }
     }
 
+    let mfaResult: { verified: boolean; message: string } | null = null;
     if (body.action === 'MFA_VERIFY') {
       if (!(service instanceof NetflixCookieService) || service instanceof DisneyCookieService) return NextResponse.json({ error: 'MFA hanya didukung untuk Netflix' }, { status: 400 });
-      return NextResponse.json(await service.verifyMfa());
+      // Jangan return di sini: cookies/pendingMfa hasil verifikasi harus ikut tersimpan di bawah.
+      mfaResult = await service.verifyMfa();
     }
 
     if (body.action === 'UPDATE_STATUS') {
@@ -230,8 +232,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       if (user) { const saved = await createAdminClient().from('accounts').update({ encrypted_cookies: encrypted }).eq('id', id).eq('owner_id', user.id); if (saved.error) throw saved.error; }
     }
 
-    if(user){await audit(user.id,id,body.action,'Aksi akun berhasil dijalankan');const fresh=await findAccount(user.id,id);return NextResponse.json(queuedMessage?{...fresh,message:queuedMessage}:fresh);}
-    return NextResponse.json(queuedMessage?{...account,message:queuedMessage}:account);
+    if(user){await audit(user.id,id,body.action,'Aksi akun berhasil dijalankan');const fresh=await findAccount(user.id,id);return NextResponse.json(mfaResult?{...fresh,...mfaResult}:queuedMessage?{...fresh,message:queuedMessage}:fresh);}
+    return NextResponse.json(mfaResult?{...account,...mfaResult}:queuedMessage?{...account,message:queuedMessage}:account);
   } catch (err: unknown) {
     console.error('[POST /api/accounts/:id/action]', err);
     const message = err instanceof Error ? err.message : 'Aksi gagal dijalankan';
