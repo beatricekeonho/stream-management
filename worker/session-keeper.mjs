@@ -661,6 +661,24 @@ const netflixGraphqlInBrowser = async (page, operationName, variables, persisted
   if (!result.ok) throw new Error(`Netflix GraphQL HTTP ${result.status}`);
 };
 
+// Tandai job yang tertahan (sesi worker tidak valid) agar panel tidak menampilkan "pending" tanpa alasan.
+const annotatePendingJobs = async (account, status) => {
+  const reason = status === 'mfa-pending'
+    ? 'Tertahan: MFA Netflix belum selesai'
+    : status === 'login-required'
+      ? 'Tertahan: sesi perlu login ulang'
+      : `Tertahan: sesi worker ${status}`;
+  try {
+    const response = await rest(`worker_jobs?account_id=eq.${account.id}&status=eq.pending&select=id,result`);
+    const jobs = await response.json();
+    await Promise.all((Array.isArray(jobs) ? jobs : [])
+      .filter((job) => job.result !== reason)
+      .map((job) => rest(`worker_jobs?id=eq.${job.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ result: reason, updated_at: new Date().toISOString() }) })));
+  } catch (error) {
+    log('gagal menandai job tertahan', String(error).slice(0, 120));
+  }
+};
+
 const runPendingJobs = async (account, page) => {
   const response = await rest(`worker_jobs?account_id=eq.${account.id}&status=eq.pending&order=created_at.asc`);
   const jobs = await response.json();
@@ -746,6 +764,7 @@ const runOnce = async (browser) => {
           fs.writeFileSync(statePath, JSON.stringify(await context.storageState()));
         } else {
           log('sesi tidak disimpan (' + status + ')', account.service, account.id.slice(0, 8));
+          await annotatePendingJobs(account, status);
           if (status === 'login-required') {
             const nowIso = new Date().toISOString();
             await rest(`accounts?id=eq.${account.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'Perlu tindakan', updated_at: nowIso }) }).catch(() => {});

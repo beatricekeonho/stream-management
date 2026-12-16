@@ -199,7 +199,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       if (account.service === 'Netflix' && user) {
         const queued = await createAdminClient().from('worker_jobs').insert({ account_id: id, action: 'SET_PIN', payload: { profileId: body.profileId, pin: body.newPin } });
         if (queued.error) throw queued.error;
-        queuedMessage = 'PIN dititipkan ke worker di VPS — diproses maksimal 15 menit.';
+        queuedMessage = 'PIN dititipkan ke worker di VPS. Diproses tiap ±15 menit selama sesi akun valid (tidak tertahan MFA/login ulang).';
       } else {
         const accepted = await service.updateProfilePin(body.profileId!, body.newPin!);
         if (!accepted) return NextResponse.json({ error: 'Provider menolak perubahan PIN' }, { status: 400 });
