@@ -3,12 +3,18 @@ import { simpleParser } from 'mailparser';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Email HTML menyisakan warna hex (#232323) dan URL (…/116036) yang mirip kode OTP.
+const sanitizeOtpContent = (content: string): string => content
+  .replace(/https?:\/\/\S+/gi, ' ')
+  .replace(/#[0-9a-f]{3,8}\b/gi, ' ');
+
 export const extractOtp = (content: string, digits = 6): string | null => {
+  content = sanitizeOtpContent(content);
   const length = Math.max(4, Math.min(8, digits));
   const patterns = [
     new RegExp(`(?:one[- ]time passcode|passcode|one[- ]time code|sign[- ]in code|kode sandi|sandi sekali pakai|kode masuk|kode verifikasi|verification code|kode)[\\s\\S]{0,200}?(\\d{${length}})(?!\\d)`, 'i'),
   ];
-  if (length === 4) patterns.push(/\b(?!19\d\d\b|20\d\d\b)(\d{4})\b/);
+  if (length === 4) patterns.push(/\b(?!19\d\d\b|20\d\d\b)(\d{4})\b(?![\s-]?\d)/);
   else patterns.push(new RegExp(`\\b(\\d{${length}})\\b`));
   for (const pattern of patterns) {
     const match = content.match(pattern);

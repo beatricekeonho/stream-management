@@ -205,11 +205,13 @@ const readGmailOtp = async ({ email, appPassword, after, digits = 6, timeoutMs =
 };
 
 const extractCode = (content, digits) => {
+  // Email HTML menyisakan warna hex (#232323) dan URL (…/116036) yang mirip kode OTP.
+  content = String(content || '').replace(/https?:\/\/\S+/gi, ' ').replace(/#[0-9a-f]{3,8}\b/gi, ' ');
   const length = Math.max(4, Math.min(8, digits));
   const patterns = [
     new RegExp(`(?:one[- ]time passcode|passcode|one[- ]time code|sign[- ]in code|kode sandi|sandi sekali pakai|kode masuk|kode verifikasi|verification code|kode)[\\s\\S]{0,200}?(\\d{${length}})(?!\\d)`, 'i'),
   ];
-  if (length === 4) patterns.push(/\b(?!19\d\d\b|20\d\d\b)(\d{4})\b/);
+  if (length === 4) patterns.push(/\b(?!19\d\d\b|20\d\d\b)(\d{4})\b(?![\s-]?\d)/);
   else patterns.push(new RegExp(`\\b(\\d{${length}})\\b`));
   for (const pattern of patterns) {
     const match = content.match(pattern);
